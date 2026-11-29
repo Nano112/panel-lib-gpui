@@ -1,0 +1,55 @@
+package dev.harrison.panellibgpui.demo
+
+import dev.harrison.panellibgpui.api.PanelHandle
+import dev.harrison.panellibgpui.api.PanelLibGpuiApi
+import dev.harrison.panellibgpui.api.PanelLibGpuiEntrypoint
+import net.minecraft.client.Minecraft
+
+/** Demo state, readable from tests via exec_script (DemoState.INSTANCE). */
+object DemoState {
+    @JvmField var counter = 0
+    @JvmField var showPlayer = true
+    @JvmField var name = ""
+    @JvmField var submitted = ""
+}
+
+/** Built-in demo consumer of the API: exercises every widget, menus, modal, two panels. */
+class DemoPanels : PanelLibGpuiEntrypoint {
+    override fun init(api: PanelLibGpuiApi) {
+        val s = DemoState
+        val mod = api.registerMod("demo", "Demo")
+        lateinit var second: PanelHandle
+        mod.panel("main", "GPUI Demo", 340f, 480f) {
+            heading("Hello from GPUI")
+            text("Rendered by gpui inside Minecraft's OpenGL context.", dim = true)
+            row {
+                button("inc", "Increment", "primary") { s.counter++ }
+                button("reset", "Reset…", "danger") {
+                    api.confirm("Reset counter?", "The counter goes back to 0.", "Reset", danger = true) { s.counter = 0 }
+                }
+            }
+            keyValue("Counter", s.counter.toString())
+            progress((s.counter % 10) / 10f)
+            checkbox("player", "Show player info", s.showPlayer) { s.showPlayer = it }
+            if (s.showPlayer) {
+                val mc = Minecraft.getInstance()
+                val p = mc.player
+                keyValue("Position", p?.let { "%.1f  %.1f  %.1f".format(it.x, it.y, it.z) } ?: "-")
+                keyValue("FPS", mc.fps.toString())
+            }
+            textField("name", s.name, "Type here…", onSubmit = { s.submitted = it }) { s.name = it }
+            if (s.submitted.isNotEmpty()) text("Submitted: " + s.submitted)
+            row { tag("gpui"); tag("fabric", "success"); tag("1.21.11", "warning") }
+            separator()
+            button("second", "Toggle second panel") { second.toggle() }
+        }
+        second = mod.panel("second", "Second panel", 280f, 240f) {
+            text("Panels stack; clicking one raises it.")
+            keyValue("Counter (shared)", s.counter.toString())
+        }
+        mod.menuSeparator()
+        mod.menuItem("Reset counter") { s.counter = 0 }
+        mod.menuItem("Accent: pink") { api.setAccent("#ff5da2") }
+        mod.menuItem("Accent: blue") { api.setAccent("#5b8def") }
+    }
+}

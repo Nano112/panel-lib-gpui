@@ -7,3 +7,5 @@ build/
 *.png
 !docs/**/*.png
 .idea/
+fabric/libs/
+

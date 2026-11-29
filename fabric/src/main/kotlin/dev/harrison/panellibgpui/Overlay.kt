@@ -1,0 +1,118 @@
+package dev.harrison.panellibgpui
+
+import dev.harrison.panellibgpui.bridge.Native
+import net.minecraft.client.Minecraft
+import org.lwjgl.glfw.GLFW
+import org.lwjgl.opengl.GL11
+import org.lwjgl.opengl.GL30
+
+/**
+ * Overlay lifecycle, ported from panel-lib: visible while open / any panel open / a modal is up / a frame
+ * hook keeps it open; suspended while a vanilla Screen is open. Focused = visible and not in game focus.
+ */
+object Overlay {
+    @Volatile private var open = false
+    @Volatile @JvmStatic var gameFocus = false
+        private set
+    private var cursorReleased = false
+    private var wasVisible = false
+    private var lastCursor = -1
+    private val cursors = HashMap<Int, Long>()
+    private var failedLogged = false
+
+    private val mc get() = Minecraft.getInstance()
+
+    @JvmStatic fun isOpen() = open
+    @JvmStatic fun toggle() { open = !open; if (!open) gameFocus = false }
+    @JvmStatic fun openOverlay() { open = true }
+    @JvmStatic fun closeOverlay() { open = false; gameFocus = false }
+
+    private fun active() = open || Registry.anyPanelOpen() || Registry.modal != null || Registry.keepsOpen()
+    @JvmStatic fun isVisible() = mc.screen == null && active()
+    @JvmStatic fun isFocused() = isVisible() && !gameFocus
+
+    /** Escape: leave game focus, else dismiss the modal, else close the top panel, else hide the overlay. */
+    @JvmStatic fun onEscape() {
+        when {
+            gameFocus -> exitGameFocus()
+            Registry.cancelModal() -> {}
+            Registry.closeTopPanel() -> {}
+            else -> closeOverlay()
+        }
+    }
+
+    @JvmStatic fun enterGameFocus() {
+        if (gameFocus) return
+        gameFocus = true
+        cursorReleased = false
+        if (Native.isLoaded()) Native.blur()
+        InputRouter.releaseAll()
+        mc.mouseHandler.grabMouse()
+    }
+
+    @JvmStatic fun exitGameFocus() {
+        if (!gameFocus) return
+        gameFocus = false
+        mc.mouseHandler.releaseMouse()
+        cursorReleased = true
+    }
+
+    private fun reconcileCursor() {
+        if (mc.screen != null) { cursorReleased = false; gameFocus = false; return }
+        val shouldRelease = active() && !gameFocus
+        if (shouldRelease == cursorReleased) return
+        if (shouldRelease) mc.mouseHandler.releaseMouse() else mc.mouseHandler.grabMouse()
+        cursorReleased = shouldRelease
+    }
+
+    /** Called at HEAD of RenderSystem.flipFrame: FBO 0 holds the finished game frame. */
+    @JvmStatic fun render() {
+        try {
+            reconcileCursor()
+            if (!Native.isLoaded()) return
+            Native.pollEvents()?.let(Registry::dispatch)
+            if (!isVisible()) {
+                if (wasVisible) { setCursor(0); wasVisible = false; InputRouter.releaseAll() }
+                return
+            }
+            wasVisible = true
+            Registry.runFrameHooks()
+            Native.setTree(Registry.buildTree(gameFocus))
+
+            val window = mc.window
+            val w = window.screenWidth.coerceAtLeast(1)
+            val h = window.screenHeight.coerceAtLeast(1)
+            val fw = IntArray(1); val fh = IntArray(1)
+            GLFW.glfwGetFramebufferSize(window.handle(), fw, fh)
+            val scale = if (fw[0] > 0) fw[0].toFloat() / w else 1f
+
+            val prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING)
+            val prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING)
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
+            val ok = Native.frame(w.toFloat(), h.toFloat(), scale)
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead)
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw)
+            if (!ok && !failedLogged) { failedLogged = true; PanelLibGpui.LOG.error("native overlay failed; see [panel-gpui] lines in the log") }
+            setCursor(if (gameFocus) 0 else Native.cursor())
+        } catch (t: Throwable) {
+            if (!failedLogged) { failedLogged = true; PanelLibGpui.LOG.error("overlay render failed", t) }
+        }
+    }
+
+    private fun setCursor(kind: Int) {
+        if (kind == lastCursor) return
+        lastCursor = kind
+        val shape = when (kind) {
+            1 -> GLFW.GLFW_IBEAM_CURSOR
+            2 -> GLFW.GLFW_HAND_CURSOR
+            3 -> GLFW.GLFW_HRESIZE_CURSOR
+            4 -> GLFW.GLFW_VRESIZE_CURSOR
+            5 -> GLFW.GLFW_CROSSHAIR_CURSOR
+            else -> 0
+        }
+        val cursor = if (shape == 0) 0L else cursors.getOrPut(shape) { GLFW.glfwCreateStandardCursor(shape) }
+        GLFW.glfwSetCursor(mc.window.handle(), cursor)
+    }
+
+    @JvmStatic fun cursorKind() = lastCursor
+}

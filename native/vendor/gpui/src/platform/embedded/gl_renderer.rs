@@ -183,7 +183,7 @@ impl GlRenderer {
                 }
             }
             self.pack(scene);
-            log::debug!(target: "panel_gpui_gl", "draw {}x{}: {} cmds, {} texels, {} path verts", viewport.width.0, viewport.height.0, self.cmds.len(), self.data.len() / 4, self.path_vertices.len() / 5);
+            log::trace!(target: "panel_gpui_gl", "draw {}x{}: {} cmds, {} texels, {} path verts", viewport.width.0, viewport.height.0, self.cmds.len(), self.data.len() / 4, self.path_vertices.len() / 5);
             self.execute(viewport, saved.draw_fbo);
             self.restore_state(&saved);
         }

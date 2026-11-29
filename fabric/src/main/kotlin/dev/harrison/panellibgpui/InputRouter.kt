@@ -1,0 +1,84 @@
+package dev.harrison.panellibgpui
+
+import dev.harrison.panellibgpui.bridge.Native
+import net.minecraft.client.Minecraft
+import org.lwjgl.glfw.GLFW
+
+/**
+ * Input routing, same contract as panel-lib's mixins:
+ *  - a press goes to the UI only when the overlay is focused and an occluding UI surface is under the cursor;
+ *    a press on the game area enters game focus (and is consumed);
+ *  - a release is consumed only if its press was captured;
+ *  - scroll passes to the game unless the cursor is over UI;
+ *  - keys pass to the game unless a text input is focused; Escape is intercepted while the overlay is visible.
+ */
+object InputRouter {
+    private val capturedButtons = BooleanArray(8)
+    private val capturedKeys = HashSet<Int>()
+    private val mc get() = Minecraft.getInstance()
+
+    private fun ready() = Native.isLoaded()
+
+    @JvmStatic fun onMove(x: Double, y: Double) {
+        if (ready() && Overlay.isVisible() && !Overlay.gameFocus) Native.mouseMove(x.toFloat(), y.toFloat())
+    }
+
+    /** @return true to cancel Minecraft's handling. */
+    @JvmStatic fun onButton(button: Int, action: Int, mods: Int): Boolean {
+        if (!ready() || button !in capturedButtons.indices) return false
+        if (action == GLFW.GLFW_RELEASE) {
+            if (!capturedButtons[button]) return false
+            capturedButtons[button] = false
+            Native.mouseButton(button, false, mods)
+            return true
+        }
+        if (!Overlay.isFocused()) return false
+        val x = mc.mouseHandler.xpos().toFloat()
+        val y = mc.mouseHandler.ypos().toFloat()
+        Native.mouseMove(x, y)
+        if (!Native.wantsMouse(x, y)) {
+            if (action == GLFW.GLFW_PRESS) Overlay.enterGameFocus()
+            return true
+        }
+        capturedButtons[button] = true
+        Native.mouseButton(button, true, mods)
+        return true
+    }
+
+    @JvmStatic fun onScroll(dx: Double, dy: Double): Boolean {
+        if (!ready() || !Overlay.isFocused()) return false
+        val x = mc.mouseHandler.xpos().toFloat()
+        val y = mc.mouseHandler.ypos().toFloat()
+        if (!Native.wantsMouse(x, y)) return false
+        Native.scroll(dx.toFloat(), dy.toFloat())
+        return true
+    }
+
+    @JvmStatic fun onKey(key: Int, action: Int, mods: Int): Boolean {
+        if (!ready()) return false
+        if (key == GLFW.GLFW_KEY_ESCAPE && action != GLFW.GLFW_RELEASE && Overlay.isVisible()) {
+            Overlay.onEscape()
+            return true
+        }
+        if (action == GLFW.GLFW_RELEASE) {
+            if (!capturedKeys.remove(key)) return false
+            Native.key(key, 0, mods)
+            return true
+        }
+        if (!Overlay.isFocused() || !Native.wantsKeyboard()) return false
+        capturedKeys += key
+        Native.key(key, action, mods)
+        return true
+    }
+
+    @JvmStatic fun onChar(codepoint: Int): Boolean {
+        if (!ready() || !Overlay.isFocused() || !Native.wantsKeyboard()) return false
+        Native.text(String(Character.toChars(codepoint)))
+        return true
+    }
+
+    fun releaseAll() {
+        for (b in capturedButtons.indices) if (capturedButtons[b]) { capturedButtons[b] = false; if (ready()) Native.mouseButton(b, false, 0) }
+        capturedKeys.clear()
+    }
+}

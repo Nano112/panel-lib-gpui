@@ -1,0 +1,155 @@
+package dev.harrison.panellibgpui
+
+import com.google.gson.JsonParser
+import dev.harrison.panellibgpui.api.*
+import dev.harrison.panellibgpui.bridge.Native
+
+/** Mods, panels, menus, modal and theme; builds the UI tree each frame and routes events back. */
+internal object Registry : PanelLibGpuiApi {
+    val mods = LinkedHashMap<String, ModImpl>()
+    val panels = LinkedHashMap<String, PanelImpl>()
+    var modal: Modal? = null
+    private var modalSeq = 0
+    private var accentHex = "#5b8def"
+    private var status: String? = null
+    private var handlers: MutableMap<String, (UiEvent) -> Unit> = HashMap()
+    /** Most recently opened last: fallback for "top panel" before the native side reports z-order. */
+    private val openOrder = ArrayList<String>()
+
+    class Modal(val id: String, val title: String, val message: String, val confirm: String, val danger: Boolean, val onConfirm: () -> Unit)
+
+    class MenuItem(val label: String, val visible: () -> Boolean, val enabled: () -> Boolean, val action: () -> Unit, val separator: Boolean = false)
+
+    class ModImpl(override val id: String, override val name: String) : ModHandle {
+        val panelIds = ArrayList<String>()
+        val items = ArrayList<MenuItem>()
+        val hooks = ArrayList<Pair<() -> Boolean, () -> Unit>>()
+
+        override fun panel(id: String, title: String, width: Float, height: Float, content: Ui.() -> Unit): PanelHandle {
+            val p = PanelImpl(this.id + ":" + id, title, width, height, content)
+            panels[p.id] = p
+            panelIds += p.id
+            return p
+        }
+        override fun menuItem(label: String, visible: () -> Boolean, enabled: () -> Boolean, action: () -> Unit) {
+            items += MenuItem(label, visible, enabled, action)
+        }
+        override fun menuSeparator() { items += MenuItem("", { true }, { true }, {}, separator = true) }
+        override fun frameHook(keepsOverlayOpen: () -> Boolean, hook: () -> Unit) { hooks += keepsOverlayOpen to hook }
+        override fun keybind(name: String, defaultKey: Int, action: () -> Unit) { Keybinds.register(id, name, defaultKey, action) }
+    }
+
+    class PanelImpl(override val id: String, override val title: String, val w: Float, val h: Float, val content: Ui.() -> Unit) : PanelHandle {
+        @Volatile override var isOpen = false
+            private set
+        private val closeCallbacks = ArrayList<() -> Unit>()
+        override fun open() { if (!isOpen) { isOpen = true; openOrder.remove(id); openOrder += id } }
+        override fun close() {
+            if (!isOpen) return
+            isOpen = false
+            openOrder.remove(id)
+            closeCallbacks.forEach { runCatching(it).onFailure { t -> PanelLibGpui.LOG.error("onClose threw", t) } }
+        }
+        override fun toggle() = if (isOpen) close() else open()
+        override fun onClose(callback: () -> Unit): PanelHandle { closeCallbacks += callback; return this }
+    }
+
+    // ---- PanelLibGpuiApi ----
+    override fun registerMod(id: String, name: String): ModHandle = mods.getOrPut(id) { ModImpl(id, name) }
+    override fun openOverlay() = Overlay.openOverlay()
+    override fun closeOverlay() = Overlay.closeOverlay()
+    override fun toggleOverlay() = Overlay.toggle()
+    override fun isOverlayOpen() = Overlay.isOpen()
+    override fun isOverlayFocused() = Overlay.isFocused()
+    override fun anyPanelOpen() = panels.values.any { it.isOpen }
+    override fun panel(fullId: String): PanelHandle? = panels[fullId]
+    override fun closeTopPanel(): Boolean {
+        val top = (if (Native.isLoaded()) Native.topPanel() else null)?.takeIf { panels[it]?.isOpen == true }
+            ?: openOrder.lastOrNull()
+            ?: return false
+        panels[top]?.close() ?: return false
+        return true
+    }
+    override fun confirm(title: String, message: String, confirmLabel: String, danger: Boolean, onConfirm: () -> Unit) {
+        modal = Modal("modal-" + (++modalSeq), title, message, confirmLabel, danger, onConfirm)
+    }
+    override fun setAccent(hex: String) { accentHex = hex }
+    override fun accent() = accentHex
+    override fun setStatus(text: String?) { status = text }
+
+    fun cancelModal(): Boolean = (modal != null).also { modal = null }
+    fun keepsOpen() = mods.values.any { m -> m.hooks.any { runCatching { it.first() }.getOrDefault(false) } }
+    fun runFrameHooks() = mods.values.forEach { m -> m.hooks.forEach { runCatching { it.second() }.onFailure { t -> PanelLibGpui.LOG.error("frame hook threw", t) } } }
+
+    fun buildTree(gameFocus: Boolean): String {
+        val next = HashMap<String, (UiEvent) -> Unit>()
+        val menus = mods.values.map { m ->
+            val items = ArrayList<Map<String, Any?>>()
+            for (pid in m.panelIds) {
+                val p = panels.getValue(pid)
+                items += mapOf("id" to "toggle:$pid", "label" to p.title, "checked" to p.isOpen)
+                next["menu:toggle:$pid"] = { p.toggle() }
+            }
+            m.items.forEachIndexed { i, it ->
+                if (!runCatching(it.visible).getOrDefault(true)) return@forEachIndexed
+                if (it.separator) { items += mapOf("separator" to true); return@forEachIndexed }
+                val id = "item:" + m.id + ":" + i
+                items += mapOf("id" to id, "label" to it.label, "enabled" to runCatching(it.enabled).getOrDefault(true))
+                next["menu:$id"] = { _ -> it.action() }
+            }
+            mapOf("id" to m.id, "title" to m.name, "items" to items)
+        }
+        val panelNodes = panels.values.filter { it.isOpen }.map { p ->
+            val ui = Ui(p.id, ArrayList(), next)
+            try { p.content(ui) } catch (t: Throwable) {
+                ui.nodes.clear(); ui.text("This panel threw: $t")
+                PanelLibGpui.LOG.error("panel {} threw", p.id, t)
+            }
+            mapOf("id" to p.id, "title" to p.title, "w" to p.w, "h" to p.h, "body" to ui.nodes)
+        }
+        val m = modal
+        val tree = mapOf(
+            "accent" to accentHex,
+            "status" to (status ?: if (gameFocus) "Game focus · Esc returns to the UI" else "J toggles overlay · click the game to play · Esc goes back"),
+            "menus" to menus,
+            "panels" to panelNodes,
+            "modal" to m?.let { mapOf("id" to it.id, "title" to it.title, "message" to it.message, "confirm" to it.confirm, "danger" to it.danger) },
+        )
+        handlers = next
+        return Json.write(tree)
+    }
+
+    fun dispatch(json: String) {
+        val arr = runCatching { JsonParser.parseString(json).asJsonArray }.getOrNull() ?: return
+        for (el in arr) {
+            val o = el.asJsonObject
+            val kind = o.get("kind").asString
+            val id = o.get("id").asString
+            val v = o.get("value")
+            val value: Any? = when {
+                v == null || v.isJsonNull -> null
+                v.isJsonPrimitive && v.asJsonPrimitive.isBoolean -> v.asBoolean
+                v.isJsonPrimitive && v.asJsonPrimitive.isNumber -> v.asDouble
+                else -> v.asString
+            }
+            PanelLibGpui.events.addLast(if (value != null) "$kind $id = $value" else "$kind $id")
+            while (PanelLibGpui.events.size > 50) PanelLibGpui.events.removeFirst()
+            try {
+                when (kind) {
+                    "close" -> panels[id]?.close()
+                    "menu" -> handlers["menu:$id"]?.invoke(UiEvent(kind, id, value))
+                    "modal" -> {
+                        val m = modal
+                        if (m != null && m.id == id) {
+                            modal = null
+                            if (value == true) m.onConfirm()
+                        }
+                    }
+                    else -> handlers[id]?.invoke(UiEvent(kind, id, value))
+                }
+            } catch (t: Throwable) {
+                PanelLibGpui.LOG.error("handler for {} {} threw", kind, id, t)
+            }
+        }
+    }
+}

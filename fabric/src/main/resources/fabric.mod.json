@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "panellib_gpui",
+  "version": "${version}",
+  "name": "panel-lib (GPUI)",
+  "description": "Prototype: panel-lib's overlay rebuilt on gpui, rendered inside Minecraft's GL context.",
+  "authors": ["Harrison"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [{ "adapter": "kotlin", "value": "dev.harrison.panellibgpui.PanelLibGpui" }],
+    "panellib_gpui": [{ "adapter": "kotlin", "value": "dev.harrison.panellibgpui.demo.DemoPanels" }]
+  },
+  "mixins": [{ "config": "panellib_gpui.mixins.json", "environment": "client" }],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=1.13.12",
+    "minecraft": "1.21.11",
+    "java": ">=21"
+  }
+}
