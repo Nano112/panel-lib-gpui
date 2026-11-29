@@ -24,8 +24,12 @@ dependencies {
     // MC-Inspector 0.1.2 + synthetic-input isolation (local build, feat/synthetic-input-isolation) (MCP host: screenshots + input injection) for autonomous in-game verification. Dev runtime only.
     // Loom does not load jar-in-jar mods from local files in dev, so MC-Inspector's nested jars (ImGui panel-lib
     // 0.1.5, imgui-java, rhino) are extracted into libs/nested and added directly.
-    modLocalRuntime(files("libs/MC-Inspector-mc1.21.11-0.1.2.jar", "libs/nested/panel-lib-mc1.21.11-0.1.5.jar"))
-    localRuntime(fileTree("libs/nested") { include("imgui-*.jar", "rhino-*.jar") })
+    // Optional: only when the jars are present locally (fabric/libs is not committed).
+    val inspector = file("libs/MC-Inspector-mc1.21.11-0.1.2.jar")
+    if (inspector.exists()) {
+        modLocalRuntime(files(inspector, "libs/nested/panel-lib-mc1.21.11-0.1.5.jar"))
+        localRuntime(fileTree("libs/nested") { include("imgui-*.jar", "rhino-*.jar") })
+    }
 }
 
 // ---- native host (Rust cdylib) -------------------------------------------------------------------
