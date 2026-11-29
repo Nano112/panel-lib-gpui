@@ -103,7 +103,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
         Node::Text { s, dim, bold, center, truncate, mono, size, color } => div()
             .when(*dim, |d| d.text_color(text_dim()))
             .when(*bold, |d| d.font_weight(FontWeight::SEMIBOLD))
-            .when(*center, |d| d.text_center().flex().justify_center())
+            .when(*center, |d| d.w_full().text_center())
             .when(*truncate, |d| d.w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis())
             .when_some(color.as_deref().and_then(parse_hex), |d, c| d.text_color(c))
             .when(*mono, |d| d.font_family(MONO).text_size(px(12.)))
