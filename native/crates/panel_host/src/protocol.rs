@@ -74,6 +74,10 @@ pub enum Node {
         #[serde(default)]
         dim: bool,
         #[serde(default)]
+        bold: bool,
+        #[serde(default)]
+        center: bool,
+        #[serde(default)]
         mono: bool,
         #[serde(default)]
         size: Option<f32>,
@@ -82,6 +86,9 @@ pub enum Node {
     },
     Heading {
         s: String,
+        /// 1 = large title, 2 = section (default), 3 = small caps label.
+        #[serde(default)]
+        level: Option<u8>,
     },
     Tag {
         s: String,
@@ -186,17 +193,29 @@ pub enum Node {
         label: String,
         #[serde(default)]
         variant: Option<String>,
+        #[serde(default)]
+        disabled: bool,
+        #[serde(default)]
+        selected: bool,
+        #[serde(default)]
+        tooltip: Option<String>,
+        #[serde(default)]
+        w: Option<f32>,
     },
     Checkbox {
         id: String,
         label: String,
         checked: bool,
+        #[serde(default)]
+        disabled: bool,
     },
     Switch {
         id: String,
         #[serde(default)]
         label: String,
         on: bool,
+        #[serde(default)]
+        disabled: bool,
     },
     Input {
         id: String,
@@ -204,6 +223,91 @@ pub enum Node {
         value: String,
         #[serde(default)]
         placeholder: String,
+        #[serde(default)]
+        multiline: bool,
+        #[serde(default)]
+        rows: Option<usize>,
+        #[serde(default)]
+        masked: bool,
+        #[serde(default)]
+        disabled: bool,
+        #[serde(default)]
+        w: Option<f32>,
+    },
+    /// A GL texture from the host (same context): schematic previews, avatars, offscreen renders.
+    /// Size: w+h, or w / h with [aspect] (w:h), or the full width with [aspect]. [interactive] emits
+    /// "drag" ("dx,dy,button" in px while a button is held) and "wheel" (lines, + = up).
+    Image {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        tex: u32,
+        #[serde(default)]
+        w: Option<f32>,
+        #[serde(default)]
+        h: Option<f32>,
+        #[serde(default)]
+        aspect: Option<f32>,
+        #[serde(default)]
+        flip: bool,
+        #[serde(default)]
+        radius: f32,
+        #[serde(default)]
+        interactive: bool,
+        /// Ignore the texture's alpha (framebuffer targets).
+        #[serde(default)]
+        opaque: bool,
+        /// Shown centred when tex is 0 (loading / missing).
+        #[serde(default)]
+        placeholder: Option<String>,
+    },
+    /// A hoverable, clickable container (cards, list rows); emits "click".
+    Clickable {
+        id: String,
+        #[serde(default)]
+        children: Vec<Node>,
+        #[serde(default)]
+        w: Option<f32>,
+        #[serde(default)]
+        selected: bool,
+        #[serde(default)]
+        tooltip: Option<String>,
+        #[serde(default)]
+        pad: Option<f32>,
+        #[serde(default)]
+        row: bool,
+    },
+    /// Generic sized container.
+    #[serde(rename = "box")]
+    Boxed {
+        #[serde(default)]
+        children: Vec<Node>,
+        #[serde(default)]
+        w: Option<f32>,
+        #[serde(default)]
+        h: Option<f32>,
+        #[serde(default)]
+        grow: bool,
+        #[serde(default)]
+        row: bool,
+        #[serde(default)]
+        gap: Option<f32>,
+        #[serde(default)]
+        pad: Option<f32>,
+        #[serde(default)]
+        center: bool,
+        #[serde(default)]
+        bg: Option<String>,
+        #[serde(default)]
+        border: bool,
+        #[serde(default)]
+        radius: Option<f32>,
+    },
+    /// Hover text for the wrapped children.
+    Tooltip {
+        s: String,
+        #[serde(default)]
+        children: Vec<Node>,
     },
     Slider {
         id: String,

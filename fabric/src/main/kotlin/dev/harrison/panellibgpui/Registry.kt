@@ -29,26 +29,29 @@ internal object Registry : PanelLibGpuiApi {
 
     class MenuItem(val label: String, val visible: () -> Boolean, val enabled: () -> Boolean, val action: () -> Unit, val separator: Boolean = false)
 
-    class ModImpl(override val id: String, override val name: String) : ModHandle {
+    class ModImpl(override val id: String, override val name: String, val icon: String? = null) : ModHandle {
         val panelIds = ArrayList<String>()
         val items = ArrayList<MenuItem>()
         val hooks = ArrayList<Pair<() -> Boolean, () -> Unit>>()
 
-        override fun panel(id: String, title: String, width: Float, height: Float, dock: Dock, content: Ui.() -> Unit): PanelHandle {
-            val p = PanelImpl(this.id + ":" + id, title, width, height, dock, content)
+        override fun panel(id: String, title: String, width: Float, height: Float, dock: Dock, listed: Boolean, icon: String?,
+                           content: Ui.() -> Unit): PanelHandle {
+            val p = PanelImpl(this.id + ":" + id, title, width, height, dock, content, icon)
             panels[p.id] = p
-            panelIds += p.id
+            if (listed) panelIds += p.id
             return p
         }
-        override fun menuItem(label: String, visible: () -> Boolean, enabled: () -> Boolean, action: () -> Unit) {
-            items += MenuItem(label, visible, enabled, action)
+        override fun menuItem(label: String, visible: () -> Boolean, enabled: () -> Boolean, icon: String?, action: () -> Unit) {
+            items += MenuItem(if (icon != null) "$icon  $label" else label, visible, enabled, action)
         }
         override fun menuSeparator() { items += MenuItem("", { true }, { true }, {}, separator = true) }
         override fun frameHook(keepsOverlayOpen: () -> Boolean, hook: () -> Unit) { hooks += keepsOverlayOpen to hook }
         override fun keybind(name: String, defaultKey: Int, action: () -> Unit) { Keybinds.register(id, name, defaultKey, action) }
     }
 
-    class PanelImpl(override val id: String, override val title: String, val w: Float, val h: Float, val dock: Dock, val content: Ui.() -> Unit) : PanelHandle {
+    class PanelImpl(override val id: String, @Volatile override var title: String, val w: Float, val h: Float, val dock: Dock,
+                    val content: Ui.() -> Unit, val icon: String? = null) : PanelHandle {
+        val shownTitle get() = if (icon != null) "$icon  $title" else title
         @Volatile override var isOpen = false
             private set
         private val closeCallbacks = ArrayList<() -> Unit>()
@@ -68,7 +71,7 @@ internal object Registry : PanelLibGpuiApi {
     }
 
     // ---- PanelLibGpuiApi ----
-    override fun registerMod(id: String, name: String): ModHandle = mods.getOrPut(id) { ModImpl(id, name) }
+    override fun registerMod(id: String, name: String, icon: String?): ModHandle = mods.getOrPut(id) { ModImpl(id, name, icon) }
     override fun openOverlay() = Overlay.openOverlay()
     override fun closeOverlay() = Overlay.closeOverlay()
     override fun toggleOverlay() = Overlay.toggle()
@@ -107,7 +110,7 @@ internal object Registry : PanelLibGpuiApi {
             val items = ArrayList<Map<String, Any?>>()
             for (pid in m.panelIds) {
                 val p = panels.getValue(pid)
-                items += mapOf("id" to "toggle:$pid", "label" to p.title, "checked" to p.isOpen)
+                items += mapOf("id" to "toggle:$pid", "label" to p.shownTitle, "checked" to p.isOpen)
                 next["menu:toggle:$pid"] = { p.toggle() }
             }
             m.items.forEachIndexed { i, it ->
@@ -117,7 +120,7 @@ internal object Registry : PanelLibGpuiApi {
                 items += mapOf("id" to id, "label" to it.label, "enabled" to runCatching(it.enabled).getOrDefault(true))
                 next["menu:$id"] = { _ -> it.action() }
             }
-            mapOf("id" to m.id, "title" to m.name, "items" to items)
+            mapOf("id" to m.id, "title" to (if (m.icon != null) "${m.icon}  ${m.name}" else m.name), "items" to items)
         }
         val panelNodes = panels.values.filter { it.isOpen }.map { p ->
             val ui = Ui(p.id, ArrayList(), next)
@@ -125,7 +128,7 @@ internal object Registry : PanelLibGpuiApi {
                 ui.nodes.clear(); ui.text("This panel threw: $t")
                 PanelLibGpui.LOG.error("panel {} threw", p.id, t)
             }
-            mapOf("id" to p.id, "title" to p.title, "w" to p.w, "h" to p.h, "dock" to p.dock.wire, "body" to ui.nodes)
+            mapOf("id" to p.id, "title" to p.shownTitle, "w" to p.w, "h" to p.h, "dock" to p.dock.wire, "body" to ui.nodes)
         }
         val m = modal
         val tree = mapOf(

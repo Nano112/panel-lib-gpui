@@ -37,7 +37,7 @@ impl DockPanel {
     }
 
     fn title_text(&self, cx: &App) -> SharedString {
-        self.model.read(cx).tree.panels.iter().find(|p| p.id == self.id).map_or_else(|| self.id.clone().into(), |p| p.title.clone().into())
+        self.model.read(cx).tree.panels.iter().find(|p| p.id == self.id).map_or_else(|| self.id.clone().into(), |p| p.title.chars().filter(|c| !('\u{e000}'..='\u{f8ff}').contains(c)).collect::<String>().trim().to_string().into())
     }
 }
 

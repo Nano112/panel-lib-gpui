@@ -42,6 +42,18 @@ pub struct UiModel {
     pub open_select: Option<String>,
     pub select_closed_at: Option<Instant>,
     scrolls: HashMap<String, (ScrollHandle, usize)>,
+    /// Image drag in progress: (widget key, button, last position).
+    pub drag: DragState,
+}
+
+pub type DragState = Rc<RefCell<Option<(String, gpui::MouseButton, gpui::Point<gpui::Pixels>)>>>;
+
+/// Creation-time options of a text input (changing them later has no effect).
+#[derive(Clone, Copy, Default)]
+pub struct InputOpts {
+    pub multiline: bool,
+    pub rows: usize,
+    pub masked: bool,
 }
 
 impl UiModel {
@@ -57,6 +69,7 @@ impl UiModel {
             open_select: None,
             select_closed_at: None,
             scrolls: HashMap::new(),
+            drag: Rc::default(),
         }
     }
 
@@ -64,7 +77,7 @@ impl UiModel {
         self.events.borrow_mut().push(e);
     }
 
-    pub fn input(&mut self, full: &str, value: &str, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    pub fn input(&mut self, full: &str, value: &str, placeholder: &str, opts: InputOpts, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         if let Some(slot) = self.inputs.get_mut(full) {
             if slot.last_tree_value != value {
                 slot.last_tree_value = value.to_string();
@@ -76,7 +89,11 @@ impl UiModel {
             return slot.state.clone();
         }
         let (ph, v) = (placeholder.to_string(), value.to_string());
-        let state = cx.new(|cx| InputState::new(window, cx).placeholder(ph).default_value(v));
+        let state = cx.new(|cx| {
+            let s = InputState::new(window, cx).placeholder(ph).masked(opts.masked);
+            let s = if opts.multiline { s.multi_line(true).rows(opts.rows.max(2)) } else { s };
+            s.default_value(v)
+        });
         let id = full.to_string();
         let sub = cx.subscribe_in(&state, window, move |this: &mut UiModel, state: &Entity<InputState>, e: &InputEvent, _, cx| match e {
             InputEvent::Change => {

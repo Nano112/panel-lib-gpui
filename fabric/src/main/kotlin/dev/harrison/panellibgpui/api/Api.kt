@@ -10,7 +10,8 @@ fun interface PanelLibGpuiEntrypoint {
 }
 
 interface PanelLibGpuiApi {
-    fun registerMod(id: String, name: String): ModHandle
+    /** [icon]: a Font Awesome glyph shown before the toolbar menu title. */
+    fun registerMod(id: String, name: String, icon: String? = null): ModHandle
     fun openOverlay()
     fun closeOverlay()
     fun toggleOverlay()
@@ -46,8 +47,10 @@ interface ModHandle {
     val id: String
     val name: String
     /** [dock]: where the panel goes the first time it opens (the user can move it; the choice is remembered). */
-    fun panel(id: String, title: String, width: Float = 320f, height: Float = 420f, dock: Dock = Dock.FLOAT, content: Ui.() -> Unit): PanelHandle
-    fun menuItem(label: String, visible: () -> Boolean = { true }, enabled: () -> Boolean = { true }, action: () -> Unit)
+    /** [listed] = false keeps the panel out of the toolbar menu (opened from code only). [icon] prefixes the title. */
+    fun panel(id: String, title: String, width: Float = 320f, height: Float = 420f, dock: Dock = Dock.FLOAT, listed: Boolean = true,
+              icon: String? = null, content: Ui.() -> Unit): PanelHandle
+    fun menuItem(label: String, visible: () -> Boolean = { true }, enabled: () -> Boolean = { true }, icon: String? = null, action: () -> Unit)
     fun menuSeparator()
     fun frameHook(keepsOverlayOpen: () -> Boolean = { false }, hook: () -> Unit)
     fun keybind(name: String, defaultKey: Int, action: () -> Unit)
@@ -56,7 +59,8 @@ interface ModHandle {
 interface PanelHandle {
     /** "modId:panelId" */
     val id: String
-    val title: String
+    /** Settable: panels can show what they are looking at. */
+    var title: String
     val isOpen: Boolean
     fun open()
     fun close()
@@ -88,9 +92,11 @@ class Ui internal constructor(
     private fun num(v: Any?): Double? = (v as? Number)?.toDouble()
 
     // ---- text & decoration
-    fun text(s: String, dim: Boolean = false, mono: Boolean = false, size: Float? = null, color: String? = null) =
-        node("text", "s" to s, "dim" to dim, "mono" to mono, "size" to size, "color" to color)
-    fun heading(s: String) = node("heading", "s" to s)
+    /** Plain text; Font Awesome glyphs (U+E000..U+F8FF) inside [s] render with the icon font. */
+    fun text(s: String, dim: Boolean = false, mono: Boolean = false, size: Float? = null, color: String? = null, bold: Boolean = false, center: Boolean = false) =
+        node("text", "s" to s, "dim" to dim, "mono" to mono, "size" to size, "color" to color, "bold" to bold, "center" to center)
+    /** [level] 1 = title, 2 = section (default), 3 = small uppercase label. */
+    fun heading(s: String, level: Int = 2) = node("heading", "s" to s, "level" to level)
     fun tag(s: String, kind: String? = null) = node("tag", "s" to s, "kind" to kind)
     fun badge(s: String, color: String? = null) = node("badge", "s" to s, "color" to color)
     fun keyValue(k: String, v: String, color: String? = null) = node("key_value", "k" to k, "v" to v, "color" to color)
@@ -98,6 +104,48 @@ class Ui internal constructor(
     /** A KPI tile: big value, optional delta (green when [good], red when not) and a sparkline trend. */
     fun stat(label: String, value: String, delta: String? = null, good: Boolean? = null, trend: FloatArray? = null, color: String? = null) =
         node("stat", "label" to label, "value" to value, "delta" to delta, "good" to good, "trend" to trend, "color" to color)
+    // ---- images & containers
+    /**
+     * An OpenGL texture (same context as Minecraft, e.g. `(texture as GlTexture).glId()`). 0 shows [placeholder].
+     * Size: [width] + [height], or one of them with [aspect] (w / h), or neither = full width at [aspect].
+     * [flip] for bottom-up textures (framebuffer colour attachments); [opaque] ignores alpha (Minecraft's
+     * main target leaves it at 0 where the world is drawn).
+     */
+    fun image(tex: Int, width: Float? = null, height: Float? = null, aspect: Float? = null, flip: Boolean = false,
+              radius: Float = 4f, placeholder: String? = null, opaque: Boolean = false) =
+        node("image", "tex" to tex, "w" to width, "h" to height, "aspect" to aspect, "flip" to flip, "radius" to radius,
+            "placeholder" to placeholder, "opaque" to opaque)
+    /** An image that reports pointer drags ([onDrag] dx, dy in px, button 0 = left / 1 = right) and wheel steps. */
+    fun interactiveImage(id: String, tex: Int, width: Float? = null, height: Float? = null, aspect: Float? = null, flip: Boolean = false,
+                         radius: Float = 4f, placeholder: String? = null, opaque: Boolean = false, onWheel: (Float) -> Unit = {},
+                         onDrag: (Float, Float, Int) -> Unit) {
+        node("image", "id" to id, "tex" to tex, "w" to width, "h" to height, "aspect" to aspect, "flip" to flip, "radius" to radius,
+            "placeholder" to placeholder, "interactive" to true, "opaque" to opaque)
+        handlers[full(id)] = { e ->
+            when (e.kind) {
+                "drag" -> (e.value as? String)?.split(',')?.let { p ->
+                    if (p.size == 3) onDrag(p[0].toFloat(), p[1].toFloat(), p[2].toInt())
+                }
+                "wheel" -> num(e.value)?.let { onWheel(it.toFloat()) }
+            }
+        }
+    }
+    /** A hoverable, clickable container: cards, list rows. [row] lays the children out horizontally. */
+    fun clickable(id: String, width: Float? = null, selected: Boolean = false, tooltip: String? = null, pad: Float? = null,
+                  row: Boolean = false, onClick: () -> Unit, content: Ui.() -> Unit) {
+        node("clickable", "id" to id, "w" to width, "selected" to selected, "tooltip" to tooltip, "pad" to pad, "row" to row,
+            "children" to sub(content))
+        handlers[full(id)] = { if (it.kind == "click") onClick() }
+    }
+    /** A sized container. [grow] takes the remaining space in a row; [bg] is a hex colour. */
+    fun box(width: Float? = null, height: Float? = null, grow: Boolean = false, row: Boolean = false, gap: Float? = null,
+            pad: Float? = null, center: Boolean = false, bg: String? = null, border: Boolean = false, radius: Float? = null,
+            content: Ui.() -> Unit) =
+        node("box", "w" to width, "h" to height, "grow" to grow, "row" to row, "gap" to gap, "pad" to pad, "center" to center,
+            "bg" to bg, "border" to border, "radius" to radius, "children" to sub(content))
+    /** Hover text for [content]. */
+    fun tooltip(s: String, content: Ui.() -> Unit) = node("tooltip", "s" to s, "children" to sub(content))
+
     fun separator() = node("separator")
     fun space(h: Float = 8f) = node("space", "h" to h)
     fun spacer() = node("spacer")
@@ -126,20 +174,27 @@ class Ui internal constructor(
     }
 
     // ---- inputs
-    fun button(id: String, label: String, variant: String? = null, onClick: () -> Unit) {
-        node("button", "id" to id, "label" to label, "variant" to variant)
+    /** [variant]: null, "primary", "danger", "success", "warning", "ghost", "outline". */
+    fun button(id: String, label: String, variant: String? = null, disabled: Boolean = false, selected: Boolean = false,
+               tooltip: String? = null, width: Float? = null, onClick: () -> Unit) {
+        node("button", "id" to id, "label" to label, "variant" to variant, "disabled" to disabled, "selected" to selected,
+            "tooltip" to tooltip, "w" to width)
         handlers[full(id)] = { if (it.kind == "click") onClick() }
     }
-    fun checkbox(id: String, label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-        node("checkbox", "id" to id, "label" to label, "checked" to checked)
+    fun checkbox(id: String, label: String, checked: Boolean, disabled: Boolean = false, onChange: (Boolean) -> Unit) {
+        node("checkbox", "id" to id, "label" to label, "checked" to checked, "disabled" to disabled)
         handlers[full(id)] = { if (it.kind == "toggle") onChange(it.value as? Boolean ?: !checked) }
     }
-    fun switch(id: String, label: String, on: Boolean, onChange: (Boolean) -> Unit) {
-        node("switch", "id" to id, "label" to label, "on" to on)
+    fun switch(id: String, label: String, on: Boolean, disabled: Boolean = false, onChange: (Boolean) -> Unit) {
+        node("switch", "id" to id, "label" to label, "on" to on, "disabled" to disabled)
         handlers[full(id)] = { if (it.kind == "toggle") onChange(it.value as? Boolean ?: !on) }
     }
-    fun textField(id: String, value: String, placeholder: String = "", onSubmit: ((String) -> Unit)? = null, onChange: (String) -> Unit) {
-        node("input", "id" to id, "value" to value, "placeholder" to placeholder)
+    /** Text input. [multiline] / [rows] / [masked] are read when the field is first shown. */
+    fun textField(id: String, value: String, placeholder: String = "", onSubmit: ((String) -> Unit)? = null,
+                  multiline: Boolean = false, rows: Int = 4, masked: Boolean = false, disabled: Boolean = false, width: Float? = null,
+                  onChange: (String) -> Unit) {
+        node("input", "id" to id, "value" to value, "placeholder" to placeholder, "multiline" to multiline, "rows" to rows,
+            "masked" to masked, "disabled" to disabled, "w" to width)
         handlers[full(id)] = {
             val v = it.value as? String ?: ""
             when (it.kind) {

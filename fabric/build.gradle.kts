@@ -3,6 +3,7 @@ import org.gradle.internal.os.OperatingSystem
 plugins {
     id("fabric-loom") version "1.16-SNAPSHOT"
     id("org.jetbrains.kotlin.jvm") version "2.4.0"
+    `maven-publish`
 }
 
 val mcVersion = property("minecraft_version") as String
@@ -72,6 +73,7 @@ loom {
             runDir("run")
             // Native hot reload: load the cargo output directly and reload it when it changes (see DevReload).
             vmArg("-Dpanellib.gpui.devNative=" + nativeDir.resolve("target/$nativeProfile/$libName").absolutePath)
+            vmArg("-Dpanellib.gpui.demos=true")
         }
     }
 }
@@ -82,3 +84,14 @@ java {
     toolchain { languageVersion = JavaLanguageVersion.of(21) }
 }
 kotlin { jvmToolchain(21) }
+
+// `./gradlew publishToMavenLocal` -> dev.harrison:panel-lib-gpui-mc<mc>:<version> (remapped jar with the native library for
+// the building platform). Dependent mods: modImplementation + include.
+publishing {
+    publications {
+        create<MavenPublication>("mod") {
+            artifactId = "panel-lib-gpui-mc$mcVersion"
+            from(components["java"])
+        }
+    }
+}

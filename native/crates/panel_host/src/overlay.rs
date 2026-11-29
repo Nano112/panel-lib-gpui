@@ -482,7 +482,7 @@ impl Overlay {
                         }
                     }))
                     .child(div().w(px(3.)).h(px(14.)).mr(px(8.)).rounded(px(2.)).bg(accent))
-                    .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(p.title.clone()))
+                    .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(crate::widgets::rich(&p.title)))
                     .child(
                         Button::new(SharedString::from(format!("panel-dock:{id}")))
                             .icon(match dock_to {
@@ -538,7 +538,7 @@ impl Overlay {
                 .items_center()
                 .gap(px(8.))
                 .child(div().w(px(12.)).child(if it.checked == Some(true) { "✓" } else { "" }))
-                .child(it.label.clone())
+                .child(crate::widgets::rich(&it.label))
                 .when(!it.enabled, |d| d.text_color(text_dim()))
                 .when(it.enabled, |d| {
                     d.cursor_pointer().hover(|s| s.bg(surface2())).on_click(cx.listener(move |this, _, _, cx| {
@@ -587,7 +587,7 @@ impl Overlay {
                             this.open_menu = if this.open_menu.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
                             cx.notify();
                         }))
-                        .child(m.title.clone()),
+                        .child(crate::widgets::rich(&m.title)),
                 )
                 .when(open, |d| d.child(deferred(self.render_menu(m, cx)).with_priority(4)))
         });

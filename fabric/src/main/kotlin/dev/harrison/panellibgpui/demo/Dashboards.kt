@@ -72,6 +72,7 @@ class Dashboards : PanelLibGpuiEntrypoint {
     private val mc get() = Minecraft.getInstance()
 
     override fun init(api: PanelLibGpuiApi) {
+        if (!demosEnabled()) return
         val mod = api.registerMod("dash", "Dashboards")
         mod.panel("perf", "Performance", 360f, 520f, Dock.RIGHT) { perf() }
         mod.panel("player", "Player", 320f, 480f, Dock.LEFT) { player() }
@@ -341,8 +342,22 @@ class Dashboards : PanelLibGpuiEntrypoint {
         s.cmd = ""
     }
 
+    private var orbit = 0f; private var tilt = 0f; private var zoom = 1f
     private fun Ui.gallery(api: PanelLibGpuiApi) {
         tabs("tabs") {
+            tab("Images") {
+                // Minecraft's main colour target (bottom-up framebuffer texture): a live thumbnail of the game.
+                val tex = (Minecraft.getInstance().mainRenderTarget.colorTexture as? com.mojang.blaze3d.opengl.GlTexture)?.glId() ?: 0
+                text("${Icons.EYE}  Live game view: a GL texture from the same context, flipped", dim = true)
+                image(tex, aspect = 16f / 9f, flip = true, radius = 6f, opaque = true)
+                row {
+                    image(0, 120f, 68f, placeholder = "${Icons.CUBE}  loading")
+                    interactiveImage("orbit", tex, 120f, 68f, flip = true, opaque = true, onWheel = { zoom = (zoom * if (it > 0) 1.1f else 0.9f) }) { dx, dy, b ->
+                        if (b == 0) { orbit += dx; tilt += dy }
+                    }
+                }
+                text("drag the right image: orbit %.0f, tilt %.0f, zoom %.2f".format(orbit, tilt, zoom), mono = true)
+            }
             tab("Inputs") {
                 row {
                     button("primary", "Primary", "primary") { s.clicks++ }

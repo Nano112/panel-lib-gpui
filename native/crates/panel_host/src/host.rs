@@ -103,10 +103,20 @@ impl Host {
         let overlay_slot: Rc<RefCell<Option<Entity<Overlay>>>> = Rc::default();
         let window = app.update(|cx| -> anyhow::Result<AnyWindowHandle> {
             gpui_component::init(cx);
+            // Inter for the UI (like panel-lib) and Font Awesome for inline icon glyphs (see widgets::rich).
+            let fonts: Vec<std::borrow::Cow<'static, [u8]>> = vec![
+                std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/fa-solid-900.ttf")),
+            ];
+            if let Err(e) = cx.text_system().add_fonts(fonts) {
+                log::warn!("bundled fonts failed to load: {e}");
+            }
             Theme::change(ThemeMode::Dark, None, cx);
             {
                 let theme = Theme::global_mut(cx);
                 theme.font_size = px(13.);
+                theme.font_family = "Inter".into();
                 // Root paints the theme background over the whole window; keep the game visible.
                 theme.colors.background = gpui::transparent_black();
             }

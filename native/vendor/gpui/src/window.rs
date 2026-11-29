@@ -3174,6 +3174,42 @@ impl Window {
         Ok(())
     }
 
+    /// Paint an OpenGL texture owned by the host (same GL context) into `bounds`. Only the embedded GL
+    /// renderer understands these sprites: the atlas texture index carries the GL name with the top bit set.
+    /// `flip_y` is for bottom-up images such as framebuffer colour attachments.
+    /// `opaque` ignores the texture's alpha (framebuffer targets often leave it at 0).
+    pub fn paint_gl_texture(&mut self, bounds: Bounds<Pixels>, corner_radii: Corners<Pixels>, gl_texture: u32, flip_y: bool, opaque: bool) {
+        self.invalidator.debug_assert_paint();
+        if gl_texture == 0 {
+            return;
+        }
+        let scale_factor = self.scale_factor();
+        let bounds = bounds.scale(scale_factor);
+        let content_mask = self.content_mask().scale(scale_factor);
+        let corner_radii = corner_radii.scale(scale_factor);
+        let opacity = self.element_opacity();
+        let tile = crate::AtlasTile {
+            texture_id: crate::AtlasTextureId { index: 0x8000_0000 | gl_texture, kind: crate::AtlasTextureKind::Polychrome },
+            tile_id: crate::TileId(0),
+            padding: 0,
+            bounds: Bounds {
+                origin: point(DevicePixels(0), DevicePixels(if flip_y { 1 } else { 0 })),
+                size: size(DevicePixels(1), DevicePixels(if flip_y { -1 } else { 1 })),
+            },
+        };
+        self.next_frame.scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            // Read by the embedded GL renderer as "force alpha to 1".
+            pad: opaque as u32,
+            grayscale: false,
+            bounds: bounds.map_origin(|origin| origin.floor()).map_size(|size| size.ceil()),
+            content_mask,
+            corner_radii,
+            tile,
+            opacity,
+        });
+    }
+
     /// Paint a surface into the scene for the next frame at the current z-index.
     ///
     /// This method should only be called as part of the paint phase of element drawing.

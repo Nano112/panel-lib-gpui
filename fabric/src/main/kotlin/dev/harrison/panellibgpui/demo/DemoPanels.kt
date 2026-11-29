@@ -16,6 +16,7 @@ object DemoState {
 /** Built-in demo consumer of the API: exercises every widget, menus, modal, two panels. */
 class DemoPanels : PanelLibGpuiEntrypoint {
     override fun init(api: PanelLibGpuiApi) {
+        if (!demosEnabled()) return
         val s = DemoState
         val mod = api.registerMod("demo", "Demo")
         lateinit var second: PanelHandle

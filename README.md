@@ -24,6 +24,14 @@ See [docs/architecture.md](docs/architecture.md) for the design, verification re
   * button, checkbox, switch, input, slider, radio, select, swatches;
   * sortable table, tree, log;
   * line, bar, sparkline, gauge, donut and heatmap charts.
+* **Images and icons:** `image(tex = glId, ...)` draws any GL texture from Minecraft's context (schematic previews,
+  avatars, offscreen renders; `flip` for framebuffer targets, `opaque` to ignore alpha) and `interactiveImage` reports drags
+  and wheel steps. Font Awesome glyphs (`Icons.*`) work inside any label, and the UI font is Inter (both bundled; licences in
+  `native/crates/panel_host/assets/fonts`). Also: `clickable` cards, `box`, `tooltip`, disabled / selected / tooltip
+  buttons, multiline and masked inputs.
+* **Using it from another mod:** `cd fabric && ./gradlew publishToMavenLocal`, then
+  `modImplementation` + `include("dev.harrison:panel-lib-gpui-mc1.21.11:<version>")` and a `panellib_gpui` entrypoint.
+  The demo menus only load in this project's own `runClient` (`-Dpanellib.gpui.demos=true`).
 * **Demo:** the *Dashboards* menu has performance, player, minimap, entities, world-controls and console panels,
   plus a widget gallery. Its *Dashboard layout* preset docks them all.
 * **Headless render of any tree:**

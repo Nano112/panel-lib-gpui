@@ -9,7 +9,9 @@ use crate::{
 use gpui::{
     AnyElement, App, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder as _, px, relative,
+    Corners, MouseDownEvent, MouseMoveEvent, ScrollDelta, ScrollWheelEvent, canvas, rems,
 };
+use gpui_component::{Disableable as _, Selectable as _, tooltip::Tooltip};
 use gpui_component::{
     Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -35,6 +37,53 @@ impl Ctx {
 }
 
 const MONO: &str = "Menlo";
+/// Font Awesome 6 Free Solid, loaded by the host; icon glyphs live in the private-use area.
+pub const ICON_FONT: &str = "Font Awesome 6 Free";
+
+fn is_icon(c: char) -> bool {
+    ('\u{e000}'..='\u{f8ff}').contains(&c)
+}
+
+pub fn has_icon(s: &str) -> bool {
+    s.chars().any(is_icon)
+}
+
+/// Text with inline Font Awesome glyphs: plain text stays one wrapping run; text with icons is split into
+/// runs so the icons use the icon font.
+pub fn rich(s: &str) -> AnyElement {
+    if !has_icon(s) {
+        return SharedString::from(s.to_string()).into_any_element();
+    }
+    let mut parts: Vec<(bool, String)> = Vec::new();
+    for c in s.chars() {
+        let icon = is_icon(c);
+        match parts.last_mut() {
+            Some((i, buf)) if *i == icon => buf.push(c),
+            _ => parts.push((icon, c.to_string())),
+        }
+    }
+    // Icons keep their size; text runs shrink (and wrap) when the row is constrained. Leading/trailing spaces of a
+    // run become no-break spaces so the gap between an icon and its label survives layout.
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .children(parts.into_iter().map(|(icon, text)| {
+            if icon {
+                div().flex_none().font_family(ICON_FONT).font_weight(FontWeight::BLACK).text_size(rems(0.85)).child(text).into_any_element()
+            } else {
+                let lead = text.len() - text.trim_start().len();
+                let trail = text.len() - text.trim_end().len();
+                let s = if text.trim().is_empty() {
+                    "\u{00a0}".repeat(text.chars().count())
+                } else {
+                    format!("{}{}{}", "\u{00a0}".repeat(lead), text.trim(), "\u{00a0}".repeat(trail))
+                };
+                div().flex_shrink().min_w_0().child(s).into_any_element()
+            }
+        }))
+        .into_any_element()
+}
 
 pub fn render_nodes(nodes: &[Node], ctx: &Ctx, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
     nodes.iter().enumerate().map(|(i, n)| render_node(n, i, ctx, window, cx)).collect()
@@ -47,14 +96,20 @@ fn stack(gap: Option<f32>) -> gpui::Div {
 pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let accent = ctx.accent;
     match node {
-        Node::Text { s, dim, mono, size, color } => div()
+        Node::Text { s, dim, bold, center, mono, size, color } => div()
             .when(*dim, |d| d.text_color(text_dim()))
+            .when(*bold, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .when(*center, |d| d.text_center().flex().justify_center())
             .when_some(color.as_deref().and_then(parse_hex), |d, c| d.text_color(c))
             .when(*mono, |d| d.font_family(MONO).text_size(px(12.)))
             .when_some(*size, |d, s| d.text_size(px(s)))
-            .child(s.clone())
+            .child(rich(s))
             .into_any_element(),
-        Node::Heading { s } => div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(s.clone()).into_any_element(),
+        Node::Heading { s, level } => match level.unwrap_or(2) {
+            1 => div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(rich(s)).into_any_element(),
+            3 => div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(text_dim()).child(rich(&s.to_uppercase())).into_any_element(),
+            _ => div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(rich(s)).into_any_element(),
+        },
         Node::Tag { s, kind } => {
             let col = match kind.as_deref() {
                 Some("success") => green(),
@@ -253,10 +308,13 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 .child(stack(None).pr(px(6.)).children(render_nodes(children, ctx, window, cx)))
                 .into_any_element()
         }
-        Node::Button { id, label, variant } => {
+        Node::Button { id, label, variant, disabled, selected, tooltip, w } => {
             let full = ctx.full(id);
             let events = ctx.model.read(cx).events.clone();
-            let b = Button::new(SharedString::from(full.clone())).label(label.clone()).small();
+            let b = Button::new(SharedString::from(full.clone())).small().disabled(*disabled).selected(*selected);
+            let b = if has_icon(label) { b.child(rich(label)) } else { b.label(label.clone()) };
+            let b = match tooltip { Some(t) => b.tooltip(t.clone()), None => b };
+            let b = match w { Some(w) => b.w(px(*w)), None => b };
             let b = match variant.as_deref() {
                 Some("primary") => b.primary(),
                 Some("danger") => b.danger(),
@@ -269,29 +327,143 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
             b.on_click(move |_, _, _| events.borrow_mut().push(crate::protocol::UiEvent::new("click", full.clone())))
                 .into_any_element()
         }
-        Node::Checkbox { id, label, checked } => {
+        Node::Checkbox { id, label, checked, disabled } => {
             let full = ctx.full(id);
             let events = ctx.model.read(cx).events.clone();
             Checkbox::new(SharedString::from(full.clone()))
                 .label(label.clone())
                 .checked(*checked)
+                .disabled(*disabled)
                 .on_click(move |v: &bool, _, _| events.borrow_mut().push(crate::protocol::UiEvent::new("toggle", full.clone()).with(*v)))
                 .into_any_element()
         }
-        Node::Switch { id, label, on } => {
+        Node::Switch { id, label, on, disabled } => {
             let full = ctx.full(id);
             let events = ctx.model.read(cx).events.clone();
             Switch::new(SharedString::from(full.clone()))
                 .checked(*on)
+                .disabled(*disabled)
                 .label(label.clone())
                 .small()
                 .on_click(move |v: &bool, _, _| events.borrow_mut().push(crate::protocol::UiEvent::new("toggle", full.clone()).with(*v)))
                 .into_any_element()
         }
-        Node::Input { id, value, placeholder } => {
+        Node::Input { id, value, placeholder, multiline, rows, masked, disabled, w } => {
             let full = ctx.full(id);
-            let state = ctx.model.update(cx, |m, cx| m.input(&full, value, placeholder, window, cx));
-            Input::new(&state).small().into_any_element()
+            let opts = crate::model::InputOpts { multiline: *multiline, rows: rows.unwrap_or(4), masked: *masked };
+            let state = ctx.model.update(cx, |m, cx| m.input(&full, value, placeholder, opts, window, cx));
+            let i = Input::new(&state).small().disabled(*disabled);
+            let i = if *multiline { i.h(px(rows.unwrap_or(4) as f32 * 18. + 12.)) } else { i };
+            match w { Some(w) => div().w(px(*w)).child(i).into_any_element(), None => i.into_any_element() }
+        }
+        Node::Image { id, tex, w, h, aspect, flip, radius, interactive, opaque, placeholder } => {
+            let (tex, flip, r, opaque) = (*tex, *flip, *radius, *opaque);
+            let aspect = aspect.unwrap_or(16. / 9.).max(0.01);
+            let d = div().relative().flex_none().overflow_hidden().rounded(px(r)).bg(surface2());
+            let mut d = match (*w, *h) {
+                (Some(w), Some(h)) => d.w(px(w)).h(px(h)),
+                (Some(w), None) => d.w(px(w)).h(px(w / aspect)),
+                (None, Some(h)) => d.w(px(h * aspect)).h(px(h)),
+                (None, None) => d.w_full(),
+            };
+            if w.is_none() && h.is_none() {
+                d.style().aspect_ratio = Some(aspect);
+            }
+            let d = d
+                .child(
+                    canvas(|_, _, _| (), move |bounds, _, window, _| window.paint_gl_texture(bounds, Corners::all(px(r)), tex, flip, opaque))
+                        .absolute()
+                        .size_full(),
+                )
+                .when(tex == 0, |d| {
+                    d.flex().items_center().justify_center().text_color(text_dim()).text_size(px(12.)).child(rich(placeholder.as_deref().unwrap_or("")))
+                });
+            if !*interactive {
+                return d.into_any_element();
+            }
+            let key = ctx.full(if id.is_empty() { "image" } else { id });
+            let events = ctx.model.read(cx).events.clone();
+            let drag = ctx.model.read(cx).drag.clone();
+            let press = |button: MouseButton, key: String, drag: crate::model::DragState| {
+                move |e: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                    *drag.borrow_mut() = Some((key.clone(), button, e.position));
+                    cx.stop_propagation();
+                }
+            };
+            let (k_move, d_move, ev_move) = (key.clone(), drag.clone(), events.clone());
+            let (d_up, d_up2) = (drag.clone(), drag.clone());
+            let (k_wheel, ev_wheel) = (key.clone(), events.clone());
+            d.id(ElementId::Name(key.clone().into()))
+                .cursor_grab()
+                .on_mouse_down(MouseButton::Left, press(MouseButton::Left, key.clone(), drag.clone()))
+                .on_mouse_down(MouseButton::Right, press(MouseButton::Right, key.clone(), drag.clone()))
+                .on_mouse_move(move |e: &MouseMoveEvent, _, _| {
+                    let mut st = d_move.borrow_mut();
+                    let Some((k, b, last)) = st.as_mut() else { return };
+                    if *k != k_move { return }
+                    if e.pressed_button != Some(*b) { *st = None; return }
+                    let (dx, dy) = (f32::from(e.position.x - last.x), f32::from(e.position.y - last.y));
+                    if dx == 0. && dy == 0. { return }
+                    let btn = if *b == MouseButton::Right { 1 } else { 0 };
+                    *last = e.position;
+                    ev_move.borrow_mut().push(crate::protocol::UiEvent::new("drag", k_move.clone()).with(format!("{dx},{dy},{btn}")));
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, _| *d_up.borrow_mut() = None)
+                .on_mouse_up_out(MouseButton::Left, move |_, _, _| *d_up2.borrow_mut() = None)
+                .on_scroll_wheel(move |e: &ScrollWheelEvent, _, cx| {
+                    let dy = match e.delta { ScrollDelta::Lines(p) => p.y, ScrollDelta::Pixels(p) => f32::from(p.y) / 20. };
+                    if dy != 0. {
+                        ev_wheel.borrow_mut().push(crate::protocol::UiEvent::new("wheel", k_wheel.clone()).with(dy as f64));
+                    }
+                    cx.stop_propagation();
+                })
+                .into_any_element()
+        }
+        Node::Clickable { id, children, w, selected, tooltip, pad, row } => {
+            let full = ctx.full(id);
+            let events = ctx.model.read(cx).events.clone();
+            let kids = render_nodes(children, ctx, window, cx);
+            div()
+                .id(ElementId::Name(full.clone().into()))
+                .flex()
+                .map(|d| if *row { d.flex_row().items_center().gap(px(8.)) } else { d.flex_col().gap(px(4.)) })
+                .p(px(pad.unwrap_or(6.)))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if *selected { accent } else { border() })
+                .bg(if *selected { accent.opacity(0.12) } else { surface2().opacity(0.6) })
+                .hover(move |s| s.border_color(accent).bg(surface2()))
+                .cursor_pointer()
+                .when_some(*w, |d, w| d.w(px(w)).flex_none())
+                .when_some(tooltip.clone(), |d, t| d.tooltip(move |window, cx| Tooltip::new(t.clone()).build(window, cx)))
+                .on_click(move |_, _, _| events.borrow_mut().push(crate::protocol::UiEvent::new("click", full.clone())))
+                .children(kids)
+                .into_any_element()
+        }
+        Node::Boxed { children, w, h, grow, row, gap, pad, center, bg, border: bordered, radius } => {
+            let kids = render_nodes(children, ctx, window, cx);
+            div()
+                .flex()
+                .map(|d| if *row { d.flex_row().items_center() } else { d.flex_col() })
+                .gap(px(gap.unwrap_or(6.)))
+                .when_some(*pad, |d, p| d.p(px(p)))
+                .when_some(*w, |d, w| d.w(px(w)).flex_none())
+                .when_some(*h, |d, h| d.h(px(h)))
+                .when(*grow, |d| d.flex_1().min_w_0())
+                .when(*center, |d| d.items_center().justify_center())
+                .when_some(bg.as_deref().and_then(parse_hex), |d, c| d.bg(c))
+                .when(*bordered, |d| d.border_1().border_color(border()))
+                .when_some(*radius, |d, r| d.rounded(px(r)))
+                .children(kids)
+                .into_any_element()
+        }
+        Node::Tooltip { s, children } => {
+            let tip = s.clone();
+            div()
+                .id(ElementId::Name(format!("{}#tip{ix}:{s}", ctx.panel).into()))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .children(render_nodes(children, ctx, window, cx))
+                .into_any_element()
         }
         Node::Slider { id, label, value, min, max, step, decimals, suffix } => {
             let full = ctx.full(id);

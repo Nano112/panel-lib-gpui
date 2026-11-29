@@ -296,7 +296,7 @@ impl GlRenderer {
                         Self::push4(data, m.origin.x.0, m.origin.y.0, m.size.width.0, m.size.height.0);
                         Self::push4(data, r.top_left.0, r.top_right.0, r.bottom_right.0, r.bottom_left.0);
                         Self::push4(data, t.origin.x.0 as f32, t.origin.y.0 as f32, t.size.width.0 as f32, t.size.height.0 as f32);
-                        Self::push4(data, if s.grayscale { 1.0 } else { 0.0 }, s.opacity, 0.0, 0.0);
+                        Self::push4(data, if s.grayscale { 1.0 } else { 0.0 }, s.opacity, s.pad as f32, 0.0);
                     }
                     self.cmds.push(Cmd::Instances { kind: Kind::Poly, base, stride: 5, count: sprites.len() as i32, texture: Some(texture_id) });
                 }
@@ -409,7 +409,14 @@ impl GlRenderer {
                         gl.use_program(Some(program.program));
                         Self::set_common(gl, program, w, h, base, stride);
                         if let Some(id) = texture {
-                            let Some((tex, size)) = self.atlas.texture_info(id) else { continue };
+                            // Host GL textures (Window::paint_gl_texture): top bit set, tile coords are 0..1.
+                            let info = if id.index & 0x8000_0000 != 0 {
+                                std::num::NonZeroU32::new(id.index & 0x7fff_ffff)
+                                    .map(|n| (glow::NativeTexture(n), Size { width: DevicePixels(1), height: DevicePixels(1) }))
+                            } else {
+                                self.atlas.texture_info(id)
+                            };
+                            let Some((tex, size)) = info else { continue };
                             gl.active_texture(glow::TEXTURE1);
                             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
                             gl.active_texture(glow::TEXTURE0);

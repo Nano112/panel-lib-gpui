@@ -587,6 +587,9 @@ void main() {
     vec4 radii = fetch(v_id, 2);
     vec4 extra = fetch(v_id, 4);
     float distance = quad_sdf(frag_position(), bounds, radii);
+    if (extra.z != 0.0) {
+        color.a = 1.0;
+    }
     if (extra.x != 0.0) {
         float g = dot(color.rgb, GRAYSCALE_FACTORS);
         color = vec4(vec3(g), color.a);
