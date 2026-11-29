@@ -1,0 +1,9 @@
+native/target/
+fabric/.gradle/
+fabric/build/
+fabric/run/
+.gradle/
+build/
+*.png
+!docs/**/*.png
+.idea/

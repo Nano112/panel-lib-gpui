@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/panel_host"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+gpui = { version = "0.2.2", default-features = true, features = ["runtime_shaders"] }
+anyhow = "1"
+log = "0.4"
+
+# gpui with the embedded (host-driven, OpenGL) platform added. Apache-2.0, see vendor/gpui/LICENSE-APACHE.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 2
+[profile.release]
+debug = "line-tables-only"
