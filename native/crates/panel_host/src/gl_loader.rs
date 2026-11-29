@@ -1,5 +1,14 @@
 //! Resolve OpenGL entry points of the host's (Minecraft's) current context.
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A GetProcAddress function supplied by the host (for a context it created itself, e.g. through SDL), used
+/// instead of looking one up in the system GL libraries. 0 when unset.
+static HOST_GET_PROC: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_host_get_proc(f: usize) {
+    HOST_GET_PROC.store(f, Ordering::SeqCst);
+}
 
 pub struct GlLoader {
     libs: Vec<libloading::Library>,
@@ -20,6 +29,11 @@ impl GlLoader {
             if let Ok(lib) = unsafe { libloading::Library::new(c) } {
                 libs.push(lib);
             }
+        }
+        let host = HOST_GET_PROC.load(Ordering::SeqCst);
+        if host != 0 {
+            let f = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(*const std::ffi::c_char) -> *const c_void>(host) };
+            return Ok(Self { libs, get_proc: Some(f) });
         }
         anyhow::ensure!(!libs.is_empty(), "no OpenGL library found");
         let mut get_proc = None;

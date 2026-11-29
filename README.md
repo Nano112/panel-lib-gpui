@@ -5,8 +5,11 @@ See [docs/architecture.md](docs/architecture.md) for the design, verification re
 
 * Headless renderer/host test: `cd native && cargo run -p panel_host --bin overlay_test -- /tmp`
 * Minecraft versions: 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.2 and 26.3 (Stonecutter; sources are kept in
-  1.21.11 form and `Compat.kt` holds the per-version calls). OpenGL backend only: under 26.3's Vulkan backend the
-  overlay does not draw yet.
+  1.21.11 form and `Compat.kt` holds the per-version calls).
+* 26.3's Vulkan backend: gpui still renders with OpenGL, in a hidden SDL window's context of its own; the frame is read
+  back, uploaded and blended onto Minecraft's main render target before the swapchain blit (`OffscreenOverlay.kt`,
+  `FrameMixin`). One read-back and upload per frame. Docked panels don't shrink the game there yet.
+  `--graphicsBackend vulkan` forces it (the options.txt setting is reset after a crashed start).
 * Game: `cd fabric && ./gradlew :<version>:runClient` (`./gradlew runClient` runs the active version, 1.21.11).
   Press **J** to toggle the overlay. `-PquickPlayWorld=<save>` loads a world at launch. Each version has its own run
   folder in `fabric/run/<version>`.
@@ -15,8 +18,8 @@ See [docs/architecture.md](docs/architecture.md) for the design, verification re
   appended to that file (`key`, `text`, `click`, `open`, `shot`, `screen`, `button`, `state`; see `DevDriver.kt`).
 * All versions at once: `scripts/smoke.py` starts one client per version in parallel (MC-Inspector's `fleet.py`),
   drives the demo panel on each with the test driver and checks the reported state; screenshots land in
-  `build/smoke/`. `scripts/remote-smoke.sh [host]` syncs this checkout to a Linux machine, runs it there and copies
-  the screenshots back. On Linux the native library builds as `libpanel_host.so`.
+  `build/smoke/`. 26.3 runs twice, with OpenGL and with Vulkan (`--no-vulkan` skips the second). `scripts/remote-smoke.sh [host]` syncs this checkout to a Linux machine, runs it there and copies
+  the screenshots back (`FLEET_REPO=<mc-inspector checkout>` syncs its fleet scripts too). On Linux the native library builds as `libpanel_host.so`.
   Input goes through Minecraft's own handlers, so the per-version input translation is exercised.
 * In-game verification (needs MC-Inspector ≥ 0.1.2 with synthetic-input isolation in `fabric/libs`):
   `/usr/bin/python3 scripts/verify_ingame.py`

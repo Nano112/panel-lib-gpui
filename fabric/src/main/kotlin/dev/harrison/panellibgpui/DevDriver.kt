@@ -60,6 +60,9 @@ internal object DevDriver {
         }
     }
 
+    /** A requested screenshot path, for renderers that capture frames themselves (OffscreenOverlay). */
+    fun takePendingShot(): String? = pendingShot.also { pendingShot = null }
+
     /** After the overlay drew into the default framebuffer: save a requested screenshot. */
     fun afterFrame(width: Int, height: Int) {
         val path = pendingShot ?: return

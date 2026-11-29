@@ -3,7 +3,8 @@
 
 Builds the versions, starts the clients with MC-Inspector's fleet.py (own game dir, world and port each), runs the
 same input script on every client through DevDriver (works on versions without MC-Inspector, e.g. 26.3), then checks
-the overlay and demo state each client reports and saves a screenshot per version.
+the overlay and demo state each client reports and saves screenshots. Versions with Minecraft's Vulkan renderer
+(26.3+) run twice, once with OpenGL and once with Vulkan.
 
   scripts/smoke.py                          # every version
   scripts/smoke.py --versions 26.1,26.3     # some
@@ -49,7 +50,7 @@ def log_of(a, idx):
 
 
 def drive(a, inst, out, results):
-    v, idx = inst["version"], inst["index"]
+    v, idx = inst["label"], inst["index"]
     drv = os.path.join(inst["dir"], "driver.txt")
     with open(drv, "a") as f:
         for s in STEPS:
@@ -95,6 +96,7 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "smoke"), help="screenshots")
     ap.add_argument("--skip-build", action="store_true")
     ap.add_argument("--keep", action="store_true", help="leave the clients running")
+    ap.add_argument("--no-vulkan", action="store_true", help="skip the extra Vulkan client of 26.3 and later")
     ap.add_argument("--timeout", type=float, default=300, help="seconds for every client to reach the world")
     a = ap.parse_args()
     versions = [v for v in a.versions.split(",") if v]
@@ -116,16 +118,24 @@ def main():
         subprocess.call(fleet(a, "stop"), stdout=subprocess.DEVNULL)
         time.sleep(2)
         os.remove(os.path.join(a.dir, "fleet.json"))
-    for v in versions:
+    # Every version with OpenGL, plus one Vulkan client per version that has Minecraft's Vulkan renderer (26.3+).
+    targets = [(v, False) for v in versions]
+    if not a.no_vulkan:
+        targets += [(v, True) for v in versions if tuple(int(x) for x in v.split(".")) >= (26, 3)]
+    for v, vulkan in targets:
         cmd = fleet(a, "launch", "--append", "--count", "1", "--stagger", "0.5",
                     "--loom", os.path.join(FABRIC, "versions", v),
                     "--world", os.path.join(a.worlds, v, a.world_name),
                     "--vm=-Dpanellib.gpui.driver={dir}/driver.txt")
         cmd += ["--options", a.options]
+        # --graphicsBackend, because the options.txt preference is reset after an unclean start (any fresh game dir).
+        cmd += ["--arg=--graphicsBackend", "--arg=" + ("vulkan" if vulkan else "opengl")] if tuple(int(x) for x in v.split(".")) >= (26, 3) else []
         if sh(cmd) != 0:
             sys.exit("launch failed for " + v)
     with open(os.path.join(a.dir, "fleet.json")) as f:
         insts = json.load(f)["instances"]
+    for inst, (v, vulkan) in zip(insts, targets):
+        inst["label"] = v + ("-vulkan" if vulkan else "")
     for inst in insts:
         open(os.path.join(inst["dir"], "driver.txt"), "w").close()
 
@@ -134,6 +144,8 @@ def main():
     joined = {}
     dead = set()
     while time.time() < deadline and len(joined) + len(dead) < len(insts):
+        # Hyprland: windows in a grid on the fleet monitor, none covering another (no-op elsewhere).
+        subprocess.call(fleet(a, "tile"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for inst in insts:
             if inst["index"] in joined or inst["index"] in dead:
                 continue
@@ -161,16 +173,16 @@ def main():
     t["tested"] = time.time()
 
     ok = True
-    print("\n%-8s %-6s %s" % ("version", "boot", "result"))
+    print("\n%-14s %-6s %s" % ("client", "boot", "result"))
     for inst in insts:
-        idx, v = inst["index"], inst["version"]
+        idx, v = inst["index"], inst["label"]
         if idx not in joined:
             ok = False
-            print("%-8s %-6s FAIL  never reached the world (see %s)" % (v, "-", log_of(a, idx)))
+            print("%-14s %-6s FAIL  never reached the world (see %s)" % (v, "-", log_of(a, idx)))
             continue
         problems = results.get(idx, (v, ["no result"]))[1]
         ok &= not problems
-        print("%-8s %-6s %s" % (v, "%.0fs" % joined[idx], "PASS" if not problems else "FAIL  " + "; ".join(problems)))
+        print("%-14s %-6s %s" % (v, "%.0fs" % joined[idx], "PASS" if not problems else "FAIL  " + "; ".join(problems)))
     print("\nbuild %.0fs, start to all in world %.0fs, test %.0fs; screenshots in %s" % (
         t["built"] - t["start"], t["joined"] - t["built"], t["tested"] - t["joined"], a.out))
     if not a.keep:

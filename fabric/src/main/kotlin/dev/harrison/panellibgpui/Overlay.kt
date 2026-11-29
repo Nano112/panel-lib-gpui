@@ -95,6 +95,18 @@ object Overlay {
             val h = window.screenHeight.coerceAtLeast(1)
             val fw = Compat.framebufferSize().first
             val scale = if (fw > 0) fw.toFloat() / w else 1f
+            //? if >=26.3 {
+            /*if (OffscreenOverlay.active) {
+                // No OpenGL frame to draw into: composite instead. Docked panels keep the game full size here
+                // (shrinking it into the game panel is a GL blit, see Viewport).
+                val ok = OffscreenOverlay.frame(w, h)
+                DevReload.afterFrame()
+                Viewport.update(false, scale)
+                if (!ok && !failedLogged) { failedLogged = true; PanelLibGpui.LOG.error("offscreen overlay failed; see [panel-gpui] lines in the log") }
+                setCursor(if (gameFocus) 0 else Native.cursor())
+                return
+            }
+            *///?}
 
             val prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING)
             val prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING)

@@ -1,11 +1,11 @@
 //! JNI surface for dev.harrison.panellibgpui.bridge.Native (Kotlin object with @JvmStatic external funs).
 //! All calls arrive on Minecraft's render thread. Panics are caught at the boundary and disable the host.
-use crate::{gl_loader::GlLoader, host::Host};
+use crate::{gl_loader::GlLoader, host::Host, offscreen::Offscreen};
 use gpui::{px, size};
 use jni::{
     JNIEnv, JavaVM, NativeMethod,
-    objects::{JClass, JString},
-    sys::{JNI_ERR, JNI_FALSE, JNI_TRUE, JNI_VERSION_1_8, jboolean, jfloat, jint, jstring},
+    objects::{JByteBuffer, JClass, JString},
+    sys::{JNI_ERR, JNI_FALSE, JNI_TRUE, JNI_VERSION_1_8, jboolean, jfloat, jint, jlong, jstring},
 };
 use std::{cell::RefCell, ffi::c_void, panic::AssertUnwindSafe};
 
@@ -64,28 +64,85 @@ fn jb(b: bool) -> jboolean {
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_frame(_env: JNIEnv, _c: JClass, w: jfloat, h: jfloat, scale: jfloat) -> jboolean {
     crate::logger::init();
-    jb(guard(false, || {
-        STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            if matches!(*s, State::Uninit) {
-                let made = GlLoader::new().and_then(|loader| unsafe { Host::new(&mut |n| loader.load(n), size(px(w), px(h)), scale) });
-                *s = match made {
-                    Ok(h) => State::Ready(Box::new(h)),
-                    Err(e) => {
-                        log::error!(target: "panel_host", "overlay init failed: {e:#}");
-                        State::Failed
-                    }
-                };
-            }
-            match &mut *s {
-                State::Ready(host) => {
-                    host.frame(w, h, scale);
-                    true
+    jb(guard(false, || frame(w, h, scale)))
+}
+
+fn frame(w: f32, h: f32, scale: f32) -> bool {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if matches!(*s, State::Uninit) {
+            let made = GlLoader::new().and_then(|loader| unsafe { Host::new(&mut |n| loader.load(n), size(px(w), px(h)), scale) });
+            *s = match made {
+                Ok(h) => State::Ready(Box::new(h)),
+                Err(e) => {
+                    log::error!(target: "panel_host", "overlay init failed: {e:#}");
+                    State::Failed
                 }
-                _ => false,
+            };
+        }
+        match &mut *s {
+            State::Ready(host) => {
+                host.frame(w, h, scale);
+                true
             }
+            _ => false,
+        }
+    })
+}
+
+thread_local! {
+    static OFFSCREEN: RefCell<Option<Offscreen>> = const { RefCell::new(None) };
+}
+
+/// Draw into our own framebuffer (pw x ph device pixels) and read it back into [out], a direct buffer of at least
+/// pw * ph * 4 bytes: RGBA8, premultiplied alpha, bottom row first. For hosts without a GL default framebuffer.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_frameOffscreen(
+    env: JNIEnv,
+    _c: JClass,
+    w: jfloat,
+    h: jfloat,
+    scale: jfloat,
+    pw: jint,
+    ph: jint,
+    out: JByteBuffer,
+) -> jboolean {
+    crate::logger::init();
+    let (Ok(ptr), Ok(cap)) = (env.get_direct_buffer_address(&out), env.get_direct_buffer_capacity(&out)) else {
+        return JNI_FALSE;
+    };
+    if pw <= 0 || ph <= 0 || cap < (pw as usize) * (ph as usize) * 4 {
+        return JNI_FALSE;
+    }
+    jb(guard(false, || {
+        OFFSCREEN.with(|o| {
+            let mut o = o.borrow_mut();
+            if o.is_none() {
+                match GlLoader::new().and_then(|loader| Offscreen::new(&mut |n| loader.load(n))) {
+                    Ok(made) => *o = Some(made),
+                    Err(e) => {
+                        log::error!(target: "panel_host", "offscreen target failed: {e:#}");
+                        return false;
+                    }
+                }
+            }
+            let target = o.as_mut().unwrap();
+            if let Err(e) = target.begin(pw, ph) {
+                log::error!(target: "panel_host", "{e:#}");
+                return false;
+            }
+            let ok = frame(w, h, scale);
+            target.read(unsafe { std::slice::from_raw_parts_mut(ptr, cap) });
+            ok
         })
     }))
+}
+
+/// The host's GetProcAddress for the GL context it made current (e.g. SDL_GL_GetProcAddress). Call before the
+/// first frame.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_setGlProcAddress(_env: JNIEnv, _c: JClass, f: jlong) {
+    crate::gl_loader::set_host_get_proc(f as usize);
 }
 
 #[unsafe(no_mangle)]
@@ -211,6 +268,8 @@ pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
     }
     let methods = [
         m!("frame", "(FFF)Z", Java_dev_harrison_panellibgpui_bridge_Native_frame),
+        m!("frameOffscreen", "(FFFIILjava/nio/ByteBuffer;)Z", Java_dev_harrison_panellibgpui_bridge_Native_frameOffscreen),
+        m!("setGlProcAddress", "(J)V", Java_dev_harrison_panellibgpui_bridge_Native_setGlProcAddress),
         m!("setTree", "(Ljava/lang/String;)V", Java_dev_harrison_panellibgpui_bridge_Native_setTree),
         m!("pollEvents", "()Ljava/lang/String;", Java_dev_harrison_panellibgpui_bridge_Native_pollEvents),
         m!("mouseMove", "(FF)V", Java_dev_harrison_panellibgpui_bridge_Native_mouseMove),

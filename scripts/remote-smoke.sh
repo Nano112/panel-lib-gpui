@@ -8,6 +8,10 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 dest=code/panel-lib-gpui
 rsync -az --delete --exclude native/target --exclude fabric/build --exclude 'fabric/versions/*/build' \
   --exclude .gradle --exclude fabric/run --exclude .idea --exclude build/smoke "$here/" "$host:$dest/"
+# MC-Inspector's fleet scripts, when a local checkout is given ($FLEET_REPO), so the remote copy is never stale.
+if [ -n "$FLEET_REPO" ] && [ -d "$FLEET_REPO/scripts" ]; then
+  rsync -az "$FLEET_REPO/scripts/" "$host:code/mc-inspector-fleet/scripts/"
+fi
 status=0
 ssh "$host" "[ -f ~/fleet-env.sh ] && . ~/fleet-env.sh; cd ~/$dest && python3 scripts/smoke.py --out ~/$dest/build/smoke $*" || status=$?
 mkdir -p "$here/build/smoke"

@@ -3,6 +3,6 @@
   "minVersion": "0.8",
   "package": "dev.harrison.panellibgpui.mixin",
   "compatibilityLevel": "${mixin_java}",
-  "client": ["KeyboardMixin", "MouseMixin", "PresentMixin"],
+  "client": ["FrameMixin", "KeyboardMixin", "MouseMixin", "PresentMixin", "WindowEventMixin"],
   "injectors": { "defaultRequire": 1 }
 }

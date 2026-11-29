@@ -72,6 +72,14 @@ public final class Native {
 
     /** Pump gpui and draw the overlay into the currently bound framebuffer. False if the host failed. */
     public static native boolean frame(float logicalWidth, float logicalHeight, float scale);
+    /**
+     * Like {@link #frame} but into the native side's own framebuffer of pw x ph device pixels, read back into
+     * {@code out} (direct, at least pw * ph * 4 bytes): RGBA8, premultiplied alpha, bottom row first. For renderers
+     * without an OpenGL default framebuffer; an OpenGL context of the caller's must be current.
+     */
+    public static native boolean frameOffscreen(float logicalWidth, float logicalHeight, float scale, int pw, int ph, java.nio.ByteBuffer out);
+    /** GetProcAddress of the caller's GL context (e.g. SDL_GL_GetProcAddress); call before the first frame. */
+    public static native void setGlProcAddress(long getProcAddress);
     public static native void setTree(String json);
     public static native String pollEvents();
     public static native void mouseMove(float x, float y);
