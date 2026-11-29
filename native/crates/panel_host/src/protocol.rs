@@ -77,6 +77,9 @@ pub enum Node {
         bold: bool,
         #[serde(default)]
         center: bool,
+        /// One line, cut with an ellipsis.
+        #[serde(default)]
+        truncate: bool,
         #[serde(default)]
         mono: bool,
         #[serde(default)]
@@ -324,6 +327,8 @@ pub enum Node {
         decimals: Option<usize>,
         #[serde(default)]
         suffix: Option<String>,
+        #[serde(default)]
+        disabled: bool,
     },
     Radio {
         id: String,
@@ -340,6 +345,8 @@ pub enum Node {
         selected: Option<usize>,
         #[serde(default)]
         placeholder: String,
+        #[serde(default)]
+        disabled: bool,
     },
     Swatches {
         id: String,

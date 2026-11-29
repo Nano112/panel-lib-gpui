@@ -64,22 +64,26 @@ pub fn rich(s: &str) -> AnyElement {
     }
     // Icons keep their size; text runs shrink (and wrap) when the row is constrained. Leading/trailing spaces of a
     // run become no-break spaces so the gap between an icon and its label survives layout.
+    // Same font size (so the same line height) for icons and text, top-aligned: the icon sits on the first line
+    // when the label wraps. Spaces around a text run become padding so wrapped lines stay aligned.
     div()
         .flex()
         .flex_row()
-        .items_center()
+        .items_start()
         .children(parts.into_iter().map(|(icon, text)| {
             if icon {
-                div().flex_none().font_family(ICON_FONT).font_weight(FontWeight::BLACK).text_size(rems(0.85)).child(text).into_any_element()
+                div().flex_none().font_family(ICON_FONT).font_weight(FontWeight::BLACK).child(text).into_any_element()
             } else {
-                let lead = text.len() - text.trim_start().len();
-                let trail = text.len() - text.trim_end().len();
-                let s = if text.trim().is_empty() {
-                    "\u{00a0}".repeat(text.chars().count())
-                } else {
-                    format!("{}{}{}", "\u{00a0}".repeat(lead), text.trim(), "\u{00a0}".repeat(trail))
-                };
-                div().flex_shrink().min_w_0().child(s).into_any_element()
+                let lead = text.chars().take_while(|c| c.is_whitespace()).count() as f32;
+                let trail = text.chars().rev().take_while(|c| c.is_whitespace()).count() as f32;
+                let body = text.trim().to_string();
+                div()
+                    .flex_shrink()
+                    .min_w_0()
+                    .when(lead > 0., |d| d.pl(rems(0.25 * lead)))
+                    .when(trail > 0. && !body.is_empty(), |d| d.pr(rems(0.25 * trail)))
+                    .child(body)
+                    .into_any_element()
             }
         }))
         .into_any_element()
@@ -96,10 +100,11 @@ fn stack(gap: Option<f32>) -> gpui::Div {
 pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let accent = ctx.accent;
     match node {
-        Node::Text { s, dim, bold, center, mono, size, color } => div()
+        Node::Text { s, dim, bold, center, truncate, mono, size, color } => div()
             .when(*dim, |d| d.text_color(text_dim()))
             .when(*bold, |d| d.font_weight(FontWeight::SEMIBOLD))
             .when(*center, |d| d.text_center().flex().justify_center())
+            .when(*truncate, |d| d.min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis())
             .when_some(color.as_deref().and_then(parse_hex), |d, c| d.text_color(c))
             .when(*mono, |d| d.font_family(MONO).text_size(px(12.)))
             .when_some(*size, |d, s| d.text_size(px(s)))
@@ -465,7 +470,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 .children(render_nodes(children, ctx, window, cx))
                 .into_any_element()
         }
-        Node::Slider { id, label, value, min, max, step, decimals, suffix } => {
+        Node::Slider { id, label, value, min, max, step, decimals, suffix, disabled } => {
             let full = ctx.full(id);
             let state = ctx.model.update(cx, |m, cx| m.slider(&full, *value, *min, *max, *step, window, cx));
             let shown = match decimals {
@@ -481,7 +486,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                         .child(div().flex_1().text_color(text_dim()).child(label.clone().unwrap_or_default()))
                         .child(format!("{shown}{}", suffix.clone().unwrap_or_default())),
                 )
-                .child(Slider::new(&state))
+                .child(Slider::new(&state).disabled(*disabled))
                 .into_any_element()
         }
         Node::Radio { id, options, selected, horizontal } => {
@@ -494,7 +499,15 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
                 .on_click(move |ix: &usize, _, _| events.borrow_mut().push(crate::protocol::UiEvent::new("select", full.clone()).with(*ix)))
                 .into_any_element()
         }
-        Node::Select { id, options, selected, placeholder } => select(ctx, id, options, *selected, placeholder, cx),
+        Node::Select { id, options, selected, placeholder, disabled } => {
+            let el = select(ctx, id, options, *selected, placeholder, cx);
+            if *disabled {
+                // Dimmed, and an occluding layer swallows the clicks.
+                div().relative().opacity(0.5).child(el).child(div().absolute().inset_0().occlude()).into_any_element()
+            } else {
+                el
+            }
+        }
         Node::Swatches { id, colors, selected } => {
             let full = ctx.full(id);
             let events = ctx.model.read(cx).events.clone();

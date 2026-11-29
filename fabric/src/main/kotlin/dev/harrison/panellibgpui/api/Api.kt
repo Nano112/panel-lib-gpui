@@ -93,8 +93,11 @@ class Ui internal constructor(
 
     // ---- text & decoration
     /** Plain text; Font Awesome glyphs (U+E000..U+F8FF) inside [s] render with the icon font. */
-    fun text(s: String, dim: Boolean = false, mono: Boolean = false, size: Float? = null, color: String? = null, bold: Boolean = false, center: Boolean = false) =
-        node("text", "s" to s, "dim" to dim, "mono" to mono, "size" to size, "color" to color, "bold" to bold, "center" to center)
+    /** [truncate]: one line, cut with an ellipsis at the available width. */
+    fun text(s: String, dim: Boolean = false, mono: Boolean = false, size: Float? = null, color: String? = null, bold: Boolean = false,
+             center: Boolean = false, truncate: Boolean = false) =
+        node("text", "s" to s, "dim" to dim, "mono" to mono, "size" to size, "color" to color, "bold" to bold, "center" to center,
+            "truncate" to truncate)
     /** [level] 1 = title, 2 = section (default), 3 = small uppercase label. */
     fun heading(s: String, level: Int = 2) = node("heading", "s" to s, "level" to level)
     fun tag(s: String, kind: String? = null) = node("tag", "s" to s, "kind" to kind)
@@ -204,8 +207,10 @@ class Ui internal constructor(
         }
     }
     /** [step] 0 = 1/100 of the range. [decimals] null = compact formatting. */
-    fun slider(id: String, label: String?, value: Float, min: Float = 0f, max: Float = 1f, step: Float = 0f, decimals: Int? = null, suffix: String? = null, onChange: (Float) -> Unit) {
-        node("slider", "id" to id, "label" to label, "value" to value, "min" to min, "max" to max, "step" to step, "decimals" to decimals, "suffix" to suffix)
+    fun slider(id: String, label: String?, value: Float, min: Float = 0f, max: Float = 1f, step: Float = 0f, decimals: Int? = null, suffix: String? = null,
+               disabled: Boolean = false, onChange: (Float) -> Unit) {
+        node("slider", "id" to id, "label" to label, "value" to value, "min" to min, "max" to max, "step" to step, "decimals" to decimals, "suffix" to suffix,
+            "disabled" to disabled)
         handlers[full(id)] = { e -> if (e.kind == "change") num(e.value)?.let { onChange(it.toFloat()) } }
     }
     fun radio(id: String, options: List<String>, selected: Int?, horizontal: Boolean = false, onSelect: (Int) -> Unit) {
@@ -213,8 +218,8 @@ class Ui internal constructor(
         handlers[full(id)] = { e -> num(e.value)?.let { onSelect(it.toInt()) } }
     }
     /** Dropdown. */
-    fun select(id: String, options: List<String>, selected: Int?, placeholder: String = "Select…", onSelect: (Int) -> Unit) {
-        node("select", "id" to id, "options" to options, "selected" to selected, "placeholder" to placeholder)
+    fun select(id: String, options: List<String>, selected: Int?, placeholder: String = "Select…", disabled: Boolean = false, onSelect: (Int) -> Unit) {
+        node("select", "id" to id, "options" to options, "selected" to selected, "placeholder" to placeholder, "disabled" to disabled)
         handlers[full(id)] = { e -> num(e.value)?.let { onSelect(it.toInt()) } }
     }
     fun swatches(id: String, colors: List<String>, selected: Int?, onSelect: (Int) -> Unit) {
