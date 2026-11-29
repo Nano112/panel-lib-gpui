@@ -9,7 +9,10 @@
   "environment": "client",
   "entrypoints": {
     "client": [{ "adapter": "kotlin", "value": "dev.harrison.panellibgpui.PanelLibGpui" }],
-    "panellib_gpui": [{ "adapter": "kotlin", "value": "dev.harrison.panellibgpui.demo.DemoPanels" }]
+    "panellib_gpui": [
+      { "adapter": "kotlin", "value": "dev.harrison.panellibgpui.demo.DemoPanels" },
+      { "adapter": "kotlin", "value": "dev.harrison.panellibgpui.demo.Dashboards" }
+    ]
   },
   "mixins": [{ "config": "panellib_gpui.mixins.json", "environment": "client" }],
   "depends": {

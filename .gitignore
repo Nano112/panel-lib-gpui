@@ -8,4 +8,4 @@ build/
 !docs/**/*.png
 .idea/
 fabric/libs/
-
+fabric/.kotlin/

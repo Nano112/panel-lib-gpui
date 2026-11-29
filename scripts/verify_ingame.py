@@ -48,7 +48,7 @@ js("Packages.dev.harrison.panellibgpui.demo.DemoState.INSTANCE.counter = 0; "
    "Packages.dev.harrison.panellibgpui.demo.DemoState.INSTANCE.submitted = ''; "
    "Packages.dev.harrison.panellibgpui.demo.DemoState.INSTANCE.showPlayer = true; 'ok'")
 API = "var A=Packages.dev.harrison.panellibgpui.PanelLibGpui.api();"
-js(API + "A.closeOverlay(); A.panel('demo:main').close(); A.panel('demo:second').close(); A.setAccent('#5b8def'); 'ok'")
+js(API + "A.closeAllPanels(); A.closeOverlay(); A.panel('demo:main').close(); A.panel('demo:second').close(); A.setAccent('#5b8def'); 'ok'")
 time.sleep(0.5)
 
 def wait_for(pred, timeout=3.0):

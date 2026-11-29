@@ -23,6 +23,10 @@ internal object Json {
                 }
                 sb.append('}')
             }
+            is FloatArray -> arr(sb, v.size) { i -> sb.append(if (v[i].isFinite()) v[i].toString() else "0") }
+            is DoubleArray -> arr(sb, v.size) { i -> sb.append(if (v[i].isFinite()) v[i].toString() else "0") }
+            is IntArray -> arr(sb, v.size) { i -> sb.append(v[i]) }
+            is Array<*> -> write(sb, v.asList())
             is Iterable<*> -> {
                 sb.append('[')
                 var first = true
@@ -31,6 +35,12 @@ internal object Json {
             }
             else -> str(sb, v.toString())
         }
+    }
+
+    private inline fun arr(sb: StringBuilder, n: Int, item: (Int) -> Unit) {
+        sb.append('[')
+        for (i in 0 until n) { if (i > 0) sb.append(','); item(i) }
+        sb.append(']')
     }
 
     private fun str(sb: StringBuilder, s: String) {

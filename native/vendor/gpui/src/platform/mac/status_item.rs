@@ -40,6 +40,12 @@ const STATE_IVAR: &str = "state";
 
 #[ctor]
 unsafe fn build_classes() {
+    // panel-lib-gpui hot reload: a second copy of this library in the same process finds its classes already
+    // registered (by the first copy, which stays mapped). Reuse them instead of panicking in ClassDecl::new.
+    if objc::runtime::Class::get("GPUIStatusItemView").is_some() {
+        unsafe { VIEW_CLASS = objc::runtime::Class::get("GPUIStatusItemView").map_or(ptr::null(), |c| c as *const Class); }
+        return;
+    }
     VIEW_CLASS = {
         let mut decl = ClassDecl::new("GPUIStatusItemView", class!(NSView)).unwrap();
         decl.add_ivar::<*mut c_void>(STATE_IVAR);

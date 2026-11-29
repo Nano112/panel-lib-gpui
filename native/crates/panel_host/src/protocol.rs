@@ -1,6 +1,8 @@
-//! The Kotlin <-> Rust UI protocol: Kotlin sends the whole overlay tree as JSON when it changes,
-//! Rust returns widget events (keyed by "panelId/widgetId") that Kotlin drains every frame.
+//! The Kotlin <-> Rust UI protocol. Kotlin sends the whole overlay tree as JSON when it changes; Rust
+//! returns widget events (keyed by "panelId/widgetId") that Kotlin drains every frame. Layout operations
+//! (dock / float / presets / export-import across a hot reload) go through [Command].
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Deserialize, Clone, PartialEq, Default, Debug)]
 #[serde(default)]
@@ -37,6 +39,9 @@ pub struct MenuItemSpec {
 fn yes() -> bool {
     true
 }
+fn one() -> f32 {
+    1.
+}
 
 #[derive(Deserialize, Clone, PartialEq, Debug)]
 pub struct PanelSpec {
@@ -46,6 +51,9 @@ pub struct PanelSpec {
     pub w: f32,
     #[serde(default = "default_h")]
     pub h: f32,
+    /// Initial placement the first time the panel opens: "float" (default), "left", "right", "bottom".
+    #[serde(default)]
+    pub dock: Option<String>,
     #[serde(default)]
     pub body: Vec<Node>,
 }
@@ -60,14 +68,119 @@ fn default_h() -> f32 {
 #[derive(Deserialize, Clone, PartialEq, Debug)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Node {
+    // ---- text & decoration
     Text {
         s: String,
         #[serde(default)]
         dim: bool,
+        #[serde(default)]
+        mono: bool,
+        #[serde(default)]
+        size: Option<f32>,
+        #[serde(default)]
+        color: Option<String>,
     },
     Heading {
         s: String,
     },
+    Tag {
+        s: String,
+        #[serde(default)]
+        kind: Option<String>,
+    },
+    Badge {
+        s: String,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    KeyValue {
+        k: String,
+        v: String,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    Progress {
+        value: f32,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    Stat {
+        label: String,
+        value: String,
+        #[serde(default)]
+        delta: Option<String>,
+        #[serde(default)]
+        good: Option<bool>,
+        #[serde(default)]
+        trend: Vec<f32>,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    Separator,
+    Space {
+        #[serde(default = "eight")]
+        h: f32,
+    },
+    Spacer,
+    // ---- layout
+    Row {
+        #[serde(default)]
+        children: Vec<Node>,
+        #[serde(default)]
+        gap: Option<f32>,
+        #[serde(default)]
+        justify: Option<String>,
+    },
+    Column {
+        #[serde(default)]
+        children: Vec<Node>,
+        #[serde(default)]
+        gap: Option<f32>,
+    },
+    Columns {
+        #[serde(default)]
+        children: Vec<Node>,
+        #[serde(default)]
+        gap: Option<f32>,
+    },
+    Grid {
+        #[serde(default = "two")]
+        cols: usize,
+        #[serde(default)]
+        children: Vec<Node>,
+        #[serde(default)]
+        gap: Option<f32>,
+    },
+    Card {
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        children: Vec<Node>,
+    },
+    Collapsible {
+        id: String,
+        title: String,
+        #[serde(default = "yes")]
+        open: bool,
+        #[serde(default)]
+        children: Vec<Node>,
+    },
+    Tabs {
+        id: String,
+        tabs: Vec<TabSpec>,
+        #[serde(default)]
+        active: Option<usize>,
+    },
+    Scroll {
+        #[serde(default)]
+        id: String,
+        h: f32,
+        #[serde(default)]
+        children: Vec<Node>,
+    },
+    // ---- inputs
     Button {
         id: String,
         label: String,
@@ -79,6 +192,12 @@ pub enum Node {
         label: String,
         checked: bool,
     },
+    Switch {
+        id: String,
+        #[serde(default)]
+        label: String,
+        on: bool,
+    },
     Input {
         id: String,
         #[serde(default)]
@@ -86,23 +205,220 @@ pub enum Node {
         #[serde(default)]
         placeholder: String,
     },
-    Progress {
+    Slider {
+        id: String,
+        #[serde(default)]
+        label: Option<String>,
         value: f32,
-    },
-    Tag {
-        s: String,
         #[serde(default)]
-        kind: Option<String>,
-    },
-    KeyValue {
-        k: String,
-        v: String,
-    },
-    Row {
+        min: f32,
+        #[serde(default = "one")]
+        max: f32,
         #[serde(default)]
-        children: Vec<Node>,
+        step: f32,
+        #[serde(default)]
+        decimals: Option<usize>,
+        #[serde(default)]
+        suffix: Option<String>,
     },
-    Separator,
+    Radio {
+        id: String,
+        options: Vec<String>,
+        #[serde(default)]
+        selected: Option<usize>,
+        #[serde(default)]
+        horizontal: bool,
+    },
+    Select {
+        id: String,
+        options: Vec<String>,
+        #[serde(default)]
+        selected: Option<usize>,
+        #[serde(default)]
+        placeholder: String,
+    },
+    Swatches {
+        id: String,
+        colors: Vec<String>,
+        #[serde(default)]
+        selected: Option<usize>,
+    },
+    // ---- data
+    Table {
+        id: String,
+        columns: Vec<ColumnSpec>,
+        rows: Vec<Vec<String>>,
+        #[serde(default)]
+        selected: Option<usize>,
+        #[serde(default)]
+        h: Option<f32>,
+        #[serde(default = "yes")]
+        sortable: bool,
+    },
+    Tree {
+        id: String,
+        nodes: Vec<TreeNode>,
+        #[serde(default)]
+        selected: Option<String>,
+    },
+    Log {
+        #[serde(default)]
+        id: String,
+        lines: Vec<LogLine>,
+        #[serde(default = "log_h")]
+        h: f32,
+    },
+    // ---- charts
+    LineChart {
+        series: Vec<Series>,
+        #[serde(default = "chart_h")]
+        h: f32,
+        #[serde(default)]
+        min: Option<f32>,
+        #[serde(default)]
+        max: Option<f32>,
+        #[serde(default)]
+        unit: Option<String>,
+        #[serde(default = "yes")]
+        legend: bool,
+    },
+    BarChart {
+        bars: Vec<Bar>,
+        #[serde(default = "chart_h")]
+        h: f32,
+        #[serde(default)]
+        unit: Option<String>,
+        #[serde(default)]
+        horizontal: bool,
+    },
+    Sparkline {
+        values: Vec<f32>,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default = "spark_h")]
+        h: f32,
+        #[serde(default = "yes")]
+        fill: bool,
+    },
+    Gauge {
+        value: f32,
+        #[serde(default)]
+        min: f32,
+        #[serde(default = "one")]
+        max: f32,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default = "gauge_size")]
+        size: f32,
+    },
+    Donut {
+        slices: Vec<Bar>,
+        #[serde(default = "gauge_size")]
+        size: f32,
+        #[serde(default)]
+        center: Option<String>,
+        #[serde(default = "yes")]
+        legend: bool,
+    },
+    Heatmap {
+        cols: usize,
+        rows: usize,
+        /// Row-major 0xRRGGBB cells.
+        cells: Vec<u32>,
+        #[serde(default = "four")]
+        cell: f32,
+        #[serde(default)]
+        markers: Vec<Marker>,
+    },
+}
+
+fn eight() -> f32 {
+    8.
+}
+fn four() -> f32 {
+    4.
+}
+fn two() -> usize {
+    2
+}
+fn chart_h() -> f32 {
+    120.
+}
+fn spark_h() -> f32 {
+    28.
+}
+fn gauge_size() -> f32 {
+    110.
+}
+fn log_h() -> f32 {
+    180.
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+pub struct TabSpec {
+    pub label: String,
+    #[serde(default)]
+    pub children: Vec<Node>,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+pub struct Series {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    pub values: Vec<f32>,
+    #[serde(default)]
+    pub fill: bool,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+pub struct Bar {
+    pub label: String,
+    pub value: f32,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+pub struct Marker {
+    pub x: f32,
+    pub y: f32,
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Heading in degrees (0 = up / north, clockwise); None draws a dot.
+    #[serde(default)]
+    pub angle: Option<f32>,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+pub struct ColumnSpec {
+    pub label: String,
+    #[serde(default)]
+    pub align: Option<String>,
+    #[serde(default = "one")]
+    pub w: f32,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+pub struct TreeNode {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub children: Vec<TreeNode>,
+    #[serde(default)]
+    pub badge: Option<String>,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+pub struct LogLine {
+    pub s: String,
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 #[derive(Deserialize, Clone, PartialEq, Debug)]
@@ -124,6 +440,41 @@ fn confirm_label() -> String {
 }
 fn cancel_label() -> String {
     "Cancel".into()
+}
+
+/// Layout operations from Kotlin (Native.command).
+#[derive(Deserialize, Clone, Debug)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Command {
+    /// Move one panel: to = "float" | "left" | "right" | "bottom".
+    Dock { panel: String, to: String },
+    /// Replace the whole layout. Each side is a list of tab groups (stacked as a split); sizes in px.
+    Layout {
+        #[serde(default)]
+        left: Vec<Vec<String>>,
+        #[serde(default)]
+        right: Vec<Vec<String>>,
+        #[serde(default)]
+        bottom: Vec<Vec<String>>,
+        #[serde(default)]
+        float: Vec<String>,
+        #[serde(default)]
+        sizes: HashMap<String, f32>,
+    },
+    /// Returns {"placements": {...}, "positions": {...}} for restoring after a hot reload.
+    Export,
+    /// Profiling switches: gpu = also time a glFinish after each overlay frame.
+    Profile {
+        #[serde(default)]
+        gpu: bool,
+    },
+    /// Placement hints consumed the first time each panel shows up.
+    Import {
+        #[serde(default)]
+        placements: HashMap<String, String>,
+        #[serde(default)]
+        positions: HashMap<String, [f32; 2]>,
+    },
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]

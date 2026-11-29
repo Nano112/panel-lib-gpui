@@ -15,12 +15,22 @@ public final class Native {
 
     private Native() {}
 
+    private static int generation;
+
+    /** Dev builds: the cargo output this JVM loads (and hot-reloads) instead of the copy inside the jar. */
+    public static final String DEV_NATIVE = System.getProperty("panellib.gpui.devNative");
+
     public static boolean isLoaded() { return loaded; }
     public static String loadError() { return loadError; }
 
     public static synchronized void load() {
         if (loaded || loadError != null) return;
         try {
+            if (DEV_NATIVE != null && Files.isRegularFile(Path.of(DEV_NATIVE))) {
+                loadCopy(Path.of(DEV_NATIVE));
+                loaded = true;
+                return;
+            }
             String os = System.getProperty("os.name").toLowerCase();
             String arch = System.getProperty("os.arch");
             arch = (arch.equals("aarch64") || arch.equals("arm64")) ? "aarch64" : "x86_64";
@@ -44,6 +54,22 @@ public final class Native {
         }
     }
 
+    /**
+     * Loads a private copy of a native library. Each copy gets a unique path so the OS maps a fresh image;
+     * its JNI_OnLoad re-binds every native method below to the new code. The old image stays mapped (never
+     * unloaded) because gpui may still hold pointers into it; its host must be shut down first.
+     */
+    public static synchronized void loadCopy(Path src) throws java.io.IOException {
+        String name = src.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        Path dir = Files.createTempDirectory("panellib-gpui-dev");
+        Path file = dir.resolve(name.substring(0, dot) + "-" + (++generation) + name.substring(dot));
+        Files.copy(src, file, StandardCopyOption.REPLACE_EXISTING);
+        file.toFile().deleteOnExit();
+        dir.toFile().deleteOnExit();
+        System.load(file.toAbsolutePath().toString());
+    }
+
     /** Pump gpui and draw the overlay into the currently bound framebuffer. False if the host failed. */
     public static native boolean frame(float logicalWidth, float logicalHeight, float scale);
     public static native void setTree(String json);
@@ -61,4 +87,8 @@ public final class Native {
     public static native String topPanel();
     public static native String debug();
     public static native void shutdown();
+    /** Layout operation (see protocol.rs Command); returns JSON for queries such as export, else null. */
+    public static native String command(String json);
+    /** "x,y,w,h" of the game panel in logical px while panels are docked, else null. */
+    public static native String gameViewport();
 }

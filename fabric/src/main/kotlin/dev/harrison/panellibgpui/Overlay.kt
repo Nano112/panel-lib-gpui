@@ -31,13 +31,16 @@ object Overlay {
     @JvmStatic fun isVisible() = mc.screen == null && active()
     @JvmStatic fun isFocused() = isVisible() && !gameFocus
 
-    /** Escape: leave game focus, else dismiss the modal, else close the top panel, else hide the overlay. */
+    /**
+     * Escape: leave game focus, else dismiss the modal, else close the top floating panel, else hide the
+     * overlay. Docked panels stay up as a HUD, so with docks open the last step goes back to playing.
+     */
     @JvmStatic fun onEscape() {
         when {
             gameFocus -> exitGameFocus()
             Registry.cancelModal() -> {}
             Registry.closeTopPanel() -> {}
-            else -> closeOverlay()
+            else -> { closeOverlay(); if (isVisible()) enterGameFocus() }
         }
     }
 
@@ -76,14 +79,17 @@ object Overlay {
         try {
             reconcileCursor()
             if (!Native.isLoaded()) return
+            DevReload.poll()
             Native.pollEvents()?.let(Registry::dispatch)
             if (!isVisible()) {
                 if (wasVisible) { setCursor(0); wasVisible = false; InputRouter.releaseAll() }
+                Viewport.update(false, 1f)
                 return
             }
             wasVisible = true
             Registry.runFrameHooks()
             Native.setTree(Registry.buildTree(gameFocus))
+            Registry.flushCommands()
 
             val window = mc.window
             val w = window.screenWidth.coerceAtLeast(1)
@@ -94,8 +100,11 @@ object Overlay {
 
             val prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING)
             val prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING)
+            Viewport.present(scale)
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
             val ok = Native.frame(w.toFloat(), h.toFloat(), scale)
+            DevReload.afterFrame()
+            Viewport.update(ok, scale)
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead)
             GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw)
             if (!ok && !failedLogged) { failedLogged = true; PanelLibGpui.LOG.error("native overlay failed; see [panel-gpui] lines in the log") }

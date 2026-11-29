@@ -19,16 +19,34 @@ interface PanelLibGpuiApi {
     fun anyPanelOpen(): Boolean
     fun panel(fullId: String): PanelHandle?
     fun closeTopPanel(): Boolean
+    fun closeAllPanels()
     fun confirm(title: String, message: String, confirmLabel: String = "Confirm", danger: Boolean = false, onConfirm: () -> Unit)
     fun setAccent(hex: String)
     fun accent(): String
     fun setStatus(text: String?)
+    /**
+     * Replace the whole layout: opens every listed panel. Each side is a list of tab groups (stacked as a
+     * split); panels in [float] (and any other open panel) float. Sizes ("left"/"right"/"bottom") in px.
+     */
+    fun applyLayout(layout: Layout)
 }
+
+/** A dock layout preset. Each inner list is one tab group of full panel ids ("modId:panelId"). */
+data class Layout(
+    val left: List<List<String>> = emptyList(),
+    val right: List<List<String>> = emptyList(),
+    val bottom: List<List<String>> = emptyList(),
+    val float: List<String> = emptyList(),
+    val sizes: Map<String, Float> = emptyMap(),
+)
+
+enum class Dock(val wire: String) { FLOAT("float"), LEFT("left"), RIGHT("right"), BOTTOM("bottom") }
 
 interface ModHandle {
     val id: String
     val name: String
-    fun panel(id: String, title: String, width: Float = 320f, height: Float = 420f, content: Ui.() -> Unit): PanelHandle
+    /** [dock]: where the panel goes the first time it opens (the user can move it; the choice is remembered). */
+    fun panel(id: String, title: String, width: Float = 320f, height: Float = 420f, dock: Dock = Dock.FLOAT, content: Ui.() -> Unit): PanelHandle
     fun menuItem(label: String, visible: () -> Boolean = { true }, enabled: () -> Boolean = { true }, action: () -> Unit)
     fun menuSeparator()
     fun frameHook(keepsOverlayOpen: () -> Boolean = { false }, hook: () -> Unit)
@@ -43,11 +61,20 @@ interface PanelHandle {
     fun open()
     fun close()
     fun toggle()
+    /** Move the panel into a dock (joins that dock's first tab group) or float it. Opens it if closed. */
+    fun dock(to: Dock)
     fun onClose(callback: () -> Unit): PanelHandle
 }
 
 /** A widget event from the native side. */
 data class UiEvent(val kind: String, val id: String, val value: Any?)
+
+data class Column(val label: String, val align: String? = null, val weight: Float = 1f)
+data class Bar(val label: String, val value: Float, val color: String? = null)
+data class TreeItem(val id: String, val label: String, val children: List<TreeItem> = emptyList(), val badge: String? = null)
+data class LogLine(val s: String, val kind: String? = null)
+data class Marker(val x: Float, val y: Float, val color: String? = null, val angle: Float? = null)
+data class Series(val name: String, val values: FloatArray, val color: String? = null, val fill: Boolean = false)
 
 /** Declarative panel content. Widget ids are scoped to the panel ("modId:panel/widgetId"). */
 class Ui internal constructor(
@@ -56,26 +83,63 @@ class Ui internal constructor(
     private val handlers: MutableMap<String, (UiEvent) -> Unit>,
 ) {
     private fun full(id: String) = "$panelId/$id"
+    private fun sub(content: Ui.() -> Unit): List<Map<String, Any?>> = Ui(panelId, ArrayList(), handlers).apply(content).nodes
+    private fun node(t: String, vararg kv: Pair<String, Any?>) { nodes += mapOf("t" to t, *kv) }
+    private fun num(v: Any?): Double? = (v as? Number)?.toDouble()
 
-    fun text(s: String, dim: Boolean = false) { nodes += mapOf("t" to "text", "s" to s, "dim" to dim) }
-    fun heading(s: String) { nodes += mapOf("t" to "heading", "s" to s) }
-    fun separator() { nodes += mapOf("t" to "separator") }
-    fun progress(value: Float) { nodes += mapOf("t" to "progress", "value" to value) }
-    fun tag(s: String, kind: String? = null) { nodes += mapOf("t" to "tag", "s" to s, "kind" to kind) }
-    fun keyValue(k: String, v: String) { nodes += mapOf("t" to "key_value", "k" to k, "v" to v) }
+    // ---- text & decoration
+    fun text(s: String, dim: Boolean = false, mono: Boolean = false, size: Float? = null, color: String? = null) =
+        node("text", "s" to s, "dim" to dim, "mono" to mono, "size" to size, "color" to color)
+    fun heading(s: String) = node("heading", "s" to s)
+    fun tag(s: String, kind: String? = null) = node("tag", "s" to s, "kind" to kind)
+    fun badge(s: String, color: String? = null) = node("badge", "s" to s, "color" to color)
+    fun keyValue(k: String, v: String, color: String? = null) = node("key_value", "k" to k, "v" to v, "color" to color)
+    fun progress(value: Float, label: String? = null, color: String? = null) = node("progress", "value" to value, "label" to label, "color" to color)
+    /** A KPI tile: big value, optional delta (green when [good], red when not) and a sparkline trend. */
+    fun stat(label: String, value: String, delta: String? = null, good: Boolean? = null, trend: FloatArray? = null, color: String? = null) =
+        node("stat", "label" to label, "value" to value, "delta" to delta, "good" to good, "trend" to trend, "color" to color)
+    fun separator() = node("separator")
+    fun space(h: Float = 8f) = node("space", "h" to h)
+    fun spacer() = node("spacer")
 
+    // ---- layout
+    /** Horizontal, wrapping. [justify]: "between" | "end" | "center". */
+    fun row(gap: Float? = null, justify: String? = null, content: Ui.() -> Unit) = node("row", "children" to sub(content), "gap" to gap, "justify" to justify)
+    fun column(gap: Float? = null, content: Ui.() -> Unit) = node("column", "children" to sub(content), "gap" to gap)
+    /** Children share the width equally. */
+    fun columns(gap: Float? = null, content: Ui.() -> Unit) = node("columns", "children" to sub(content), "gap" to gap)
+    fun grid(cols: Int = 2, gap: Float? = null, content: Ui.() -> Unit) = node("grid", "cols" to cols, "children" to sub(content), "gap" to gap)
+    fun card(title: String? = null, content: Ui.() -> Unit) = node("card", "title" to title, "children" to sub(content))
+    fun collapsible(id: String, title: String, open: Boolean = true, content: Ui.() -> Unit) =
+        node("collapsible", "id" to id, "title" to title, "open" to open, "children" to sub(content))
+    fun scroll(id: String, height: Float, content: Ui.() -> Unit) = node("scroll", "id" to id, "h" to height, "children" to sub(content))
+
+    class Tabs internal constructor(private val ui: Ui) {
+        internal val tabs = ArrayList<Map<String, Any?>>()
+        fun tab(label: String, content: Ui.() -> Unit) { tabs += mapOf("label" to label, "children" to ui.sub(content)) }
+    }
+    /** Tab strip. Leave [active] null to let the UI remember the selection; [onSelect] reports clicks. */
+    fun tabs(id: String, active: Int? = null, onSelect: ((Int) -> Unit)? = null, content: Tabs.() -> Unit) {
+        val t = Tabs(this).apply(content)
+        node("tabs", "id" to id, "tabs" to t.tabs, "active" to active)
+        if (onSelect != null) handlers[full(id)] = { e -> num(e.value)?.let { onSelect(it.toInt()) } }
+    }
+
+    // ---- inputs
     fun button(id: String, label: String, variant: String? = null, onClick: () -> Unit) {
-        nodes += mapOf("t" to "button", "id" to id, "label" to label, "variant" to variant)
+        node("button", "id" to id, "label" to label, "variant" to variant)
         handlers[full(id)] = { if (it.kind == "click") onClick() }
     }
-
     fun checkbox(id: String, label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-        nodes += mapOf("t" to "checkbox", "id" to id, "label" to label, "checked" to checked)
+        node("checkbox", "id" to id, "label" to label, "checked" to checked)
         handlers[full(id)] = { if (it.kind == "toggle") onChange(it.value as? Boolean ?: !checked) }
     }
-
+    fun switch(id: String, label: String, on: Boolean, onChange: (Boolean) -> Unit) {
+        node("switch", "id" to id, "label" to label, "on" to on)
+        handlers[full(id)] = { if (it.kind == "toggle") onChange(it.value as? Boolean ?: !on) }
+    }
     fun textField(id: String, value: String, placeholder: String = "", onSubmit: ((String) -> Unit)? = null, onChange: (String) -> Unit) {
-        nodes += mapOf("t" to "input", "id" to id, "value" to value, "placeholder" to placeholder)
+        node("input", "id" to id, "value" to value, "placeholder" to placeholder)
         handlers[full(id)] = {
             val v = it.value as? String ?: ""
             when (it.kind) {
@@ -84,10 +148,58 @@ class Ui internal constructor(
             }
         }
     }
-
-    fun row(content: Ui.() -> Unit) {
-        val child = Ui(panelId, ArrayList(), handlers)
-        child.content()
-        nodes += mapOf("t" to "row", "children" to child.nodes)
+    /** [step] 0 = 1/100 of the range. [decimals] null = compact formatting. */
+    fun slider(id: String, label: String?, value: Float, min: Float = 0f, max: Float = 1f, step: Float = 0f, decimals: Int? = null, suffix: String? = null, onChange: (Float) -> Unit) {
+        node("slider", "id" to id, "label" to label, "value" to value, "min" to min, "max" to max, "step" to step, "decimals" to decimals, "suffix" to suffix)
+        handlers[full(id)] = { e -> if (e.kind == "change") num(e.value)?.let { onChange(it.toFloat()) } }
     }
+    fun radio(id: String, options: List<String>, selected: Int?, horizontal: Boolean = false, onSelect: (Int) -> Unit) {
+        node("radio", "id" to id, "options" to options, "selected" to selected, "horizontal" to horizontal)
+        handlers[full(id)] = { e -> num(e.value)?.let { onSelect(it.toInt()) } }
+    }
+    /** Dropdown. */
+    fun select(id: String, options: List<String>, selected: Int?, placeholder: String = "Select…", onSelect: (Int) -> Unit) {
+        node("select", "id" to id, "options" to options, "selected" to selected, "placeholder" to placeholder)
+        handlers[full(id)] = { e -> num(e.value)?.let { onSelect(it.toInt()) } }
+    }
+    fun swatches(id: String, colors: List<String>, selected: Int?, onSelect: (Int) -> Unit) {
+        node("swatches", "id" to id, "colors" to colors, "selected" to selected)
+        handlers[full(id)] = { e -> num(e.value)?.let { onSelect(it.toInt()) } }
+    }
+
+    // ---- data
+    /** Sortable (click a header) table. [onSelect] gets the index into [rows], whatever the sort. */
+    fun table(id: String, columns: List<Column>, rows: List<List<String>>, selected: Int? = null, height: Float? = null, sortable: Boolean = true, onSelect: ((Int) -> Unit)? = null) {
+        node("table", "id" to id, "selected" to selected, "h" to height, "sortable" to sortable, "rows" to rows,
+            "columns" to columns.map { mapOf("label" to it.label, "align" to it.align, "w" to it.weight) })
+        if (onSelect != null) handlers[full(id)] = { e -> num(e.value)?.let { onSelect(it.toInt()) } }
+    }
+    fun tree(id: String, items: List<TreeItem>, selected: String? = null, onSelect: ((String) -> Unit)? = null) {
+        fun enc(t: TreeItem): Map<String, Any?> = mapOf("id" to t.id, "label" to t.label, "badge" to t.badge, "children" to t.children.map(::enc))
+        node("tree", "id" to id, "nodes" to items.map(::enc), "selected" to selected)
+        if (onSelect != null) handlers[full(id)] = { e -> (e.value as? String)?.let(onSelect) }
+    }
+    /** Monospace log that follows its tail. Line kinds: "error" | "warn" | "ok" | "dim" | "accent" | "#rrggbb". */
+    fun log(id: String, lines: List<LogLine>, height: Float = 180f) =
+        node("log", "id" to id, "h" to height, "lines" to lines.map { mapOf("s" to it.s, "kind" to it.kind) })
+
+    // ---- charts
+    fun lineChart(series: List<Series>, height: Float = 120f, min: Float? = null, max: Float? = null, unit: String? = null, legend: Boolean = true) =
+        node("line_chart", "h" to height, "min" to min, "max" to max, "unit" to unit, "legend" to legend,
+            "series" to series.map { mapOf("name" to it.name, "values" to it.values, "color" to it.color, "fill" to it.fill) })
+    fun barChart(bars: List<Bar>, height: Float = 120f, unit: String? = null, horizontal: Boolean = false) =
+        node("bar_chart", "h" to height, "unit" to unit, "horizontal" to horizontal, "bars" to bars.map(::bar))
+    fun sparkline(values: FloatArray, color: String? = null, height: Float = 28f, fill: Boolean = true) =
+        node("sparkline", "values" to values, "color" to color, "h" to height, "fill" to fill)
+    /** 270° arc gauge. [text] replaces the centre value. */
+    fun gauge(value: Float, min: Float = 0f, max: Float = 1f, label: String? = null, text: String? = null, color: String? = null, size: Float = 110f) =
+        node("gauge", "value" to value, "min" to min, "max" to max, "label" to label, "text" to text, "color" to color, "size" to size)
+    fun donut(slices: List<Bar>, size: Float = 110f, center: String? = null, legend: Boolean = true) =
+        node("donut", "slices" to slices.map(::bar), "size" to size, "center" to center, "legend" to legend)
+    /** Grid of 0xRRGGBB cells (row-major) with optional markers (cell coordinates; angle 0 = up, clockwise). */
+    fun heatmap(cols: Int, rows: Int, cells: IntArray, cell: Float = 4f, markers: List<Marker> = emptyList()) =
+        node("heatmap", "cols" to cols, "rows" to rows, "cells" to cells, "cell" to cell,
+            "markers" to markers.map { mapOf("x" to it.x, "y" to it.y, "color" to it.color, "angle" to it.angle) })
+
+    private fun bar(b: Bar) = mapOf("label" to b.label, "value" to b.value, "color" to b.color)
 }

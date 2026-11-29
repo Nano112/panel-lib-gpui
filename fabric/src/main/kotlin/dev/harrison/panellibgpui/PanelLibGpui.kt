@@ -34,6 +34,6 @@ object PanelLibGpui : ClientModInitializer {
         val ev = events.joinToString(",") { Json.write(it) }
         return "{\"open\":" + Overlay.isOpen() + ",\"visible\":" + Overlay.isVisible() + ",\"focused\":" + Overlay.isFocused() +
             ",\"gameFocus\":" + Overlay.gameFocus + ",\"modal\":" + (Registry.modal != null) + ",\"cursorKind\":" + Overlay.cursorKind() +
-            ",\"panels\":{" + panels + "},\"events\":[" + ev + "],\"native\":" + native + "}"
+            ",\"reloads\":" + DevReload.reloads + ",\"viewport\":" + Viewport.debug() + ",\"panels\":{" + panels + "},\"events\":[" + ev + "],\"native\":" + native + "}"
     }
 }

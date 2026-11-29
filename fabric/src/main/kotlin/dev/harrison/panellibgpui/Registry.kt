@@ -15,6 +15,15 @@ internal object Registry : PanelLibGpuiApi {
     private var handlers: MutableMap<String, (UiEvent) -> Unit> = HashMap()
     /** Most recently opened last: fallback for "top panel" before the native side reports z-order. */
     private val openOrder = ArrayList<String>()
+    /** Layout commands for the native side, sent after the next tree so newly opened panels exist there. */
+    private val pendingCommands = ArrayList<String>()
+
+    fun queueCommand(json: String) { pendingCommands += json }
+    fun flushCommands() {
+        if (pendingCommands.isEmpty() || !Native.isLoaded()) return
+        val cmds = ArrayList(pendingCommands); pendingCommands.clear()
+        for (c in cmds) runCatching { Native.command(c) }.onFailure { PanelLibGpui.LOG.error("layout command failed", it) }
+    }
 
     class Modal(val id: String, val title: String, val message: String, val confirm: String, val danger: Boolean, val onConfirm: () -> Unit)
 
@@ -25,8 +34,8 @@ internal object Registry : PanelLibGpuiApi {
         val items = ArrayList<MenuItem>()
         val hooks = ArrayList<Pair<() -> Boolean, () -> Unit>>()
 
-        override fun panel(id: String, title: String, width: Float, height: Float, content: Ui.() -> Unit): PanelHandle {
-            val p = PanelImpl(this.id + ":" + id, title, width, height, content)
+        override fun panel(id: String, title: String, width: Float, height: Float, dock: Dock, content: Ui.() -> Unit): PanelHandle {
+            val p = PanelImpl(this.id + ":" + id, title, width, height, dock, content)
             panels[p.id] = p
             panelIds += p.id
             return p
@@ -39,7 +48,7 @@ internal object Registry : PanelLibGpuiApi {
         override fun keybind(name: String, defaultKey: Int, action: () -> Unit) { Keybinds.register(id, name, defaultKey, action) }
     }
 
-    class PanelImpl(override val id: String, override val title: String, val w: Float, val h: Float, val content: Ui.() -> Unit) : PanelHandle {
+    class PanelImpl(override val id: String, override val title: String, val w: Float, val h: Float, val dock: Dock, val content: Ui.() -> Unit) : PanelHandle {
         @Volatile override var isOpen = false
             private set
         private val closeCallbacks = ArrayList<() -> Unit>()
@@ -51,6 +60,10 @@ internal object Registry : PanelLibGpuiApi {
             closeCallbacks.forEach { runCatching(it).onFailure { t -> PanelLibGpui.LOG.error("onClose threw", t) } }
         }
         override fun toggle() = if (isOpen) close() else open()
+        override fun dock(to: Dock) {
+            open()
+            queueCommand(Json.write(mapOf("op" to "dock", "panel" to id, "to" to to.wire)))
+        }
         override fun onClose(callback: () -> Unit): PanelHandle { closeCallbacks += callback; return this }
     }
 
@@ -63,15 +76,22 @@ internal object Registry : PanelLibGpuiApi {
     override fun isOverlayFocused() = Overlay.isFocused()
     override fun anyPanelOpen() = panels.values.any { it.isOpen }
     override fun panel(fullId: String): PanelHandle? = panels[fullId]
+    /** Closes the topmost *floating* panel; docked panels are a workspace and stay until closed explicitly. */
     override fun closeTopPanel(): Boolean {
-        val top = (if (Native.isLoaded()) Native.topPanel() else null)?.takeIf { panels[it]?.isOpen == true }
-            ?: openOrder.lastOrNull()
+        val top = (if (Native.isLoaded()) Native.topPanel() else openOrder.lastOrNull())?.takeIf { panels[it]?.isOpen == true }
             ?: return false
         panels[top]?.close() ?: return false
         return true
     }
     override fun confirm(title: String, message: String, confirmLabel: String, danger: Boolean, onConfirm: () -> Unit) {
         modal = Modal("modal-" + (++modalSeq), title, message, confirmLabel, danger, onConfirm)
+    }
+    fun openPanels(): List<String> = panels.values.filter { it.isOpen }.map { it.id }
+    override fun closeAllPanels() { panels.values.toList().forEach { it.close() } }
+    override fun applyLayout(layout: Layout) {
+        (layout.left + layout.right + layout.bottom).flatten().plus(layout.float).forEach { panels[it]?.open() }
+        queueCommand(Json.write(mapOf("op" to "layout", "left" to layout.left, "right" to layout.right, "bottom" to layout.bottom,
+            "float" to layout.float, "sizes" to layout.sizes)))
     }
     override fun setAccent(hex: String) { accentHex = hex }
     override fun accent() = accentHex
@@ -105,7 +125,7 @@ internal object Registry : PanelLibGpuiApi {
                 ui.nodes.clear(); ui.text("This panel threw: $t")
                 PanelLibGpui.LOG.error("panel {} threw", p.id, t)
             }
-            mapOf("id" to p.id, "title" to p.title, "w" to p.w, "h" to p.h, "body" to ui.nodes)
+            mapOf("id" to p.id, "title" to p.title, "w" to p.w, "h" to p.h, "dock" to p.dock.wire, "body" to ui.nodes)
         }
         val m = modal
         val tree = mapOf(

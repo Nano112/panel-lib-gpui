@@ -69,6 +69,8 @@ enum Cmd {
         raster_base: i32,
         sprites_base: i32,
         sprites_count: i32,
+        /// Union of the batch's clipped path bounds, device px (x, y, w, h), top-left origin.
+        region: [f32; 4],
     },
 }
 
@@ -337,7 +339,13 @@ impl GlRenderer {
                         Self::push4(data, b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0);
                         sprites_count = 1;
                     }
-                    self.cmds.push(Cmd::Paths { first_vertex, vertex_count, raster_base, sprites_base, sprites_count });
+                    // Only this region of the intermediate target is cleared, rasterized and resolved.
+                    let mut ub = first.clipped_bounds();
+                    for path in paths.iter().skip(1) {
+                        ub = ub.union(&path.clipped_bounds());
+                    }
+                    let region = [ub.origin.x.0, ub.origin.y.0, ub.size.width.0, ub.size.height.0];
+                    self.cmds.push(Cmd::Paths { first_vertex, vertex_count, raster_base, sprites_base, sprites_count, region });
                 }
                 PrimitiveBatch::Surfaces(_) => {
                     // Video surfaces (CVPixelBuffer) are not supported by the embedded renderer.
@@ -411,8 +419,19 @@ impl GlRenderer {
                         gl.bind_vertex_array(Some(gpu.vao));
                         gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, count);
                     }
-                    Cmd::Paths { first_vertex, vertex_count, raster_base, sprites_base, sprites_count } => {
+                    Cmd::Paths { first_vertex, vertex_count, raster_base, sprites_base, sprites_count, region } => {
                         let Some(pt) = self.path_target.as_ref() else { continue };
+                        // Scissor to the batch's bounds (GL window coords, bottom-left origin, 2px pad):
+                        // a full-window MSAA clear + resolve per batch costs ~10 ms at 2560x1600.
+                        let x0 = ((region[0].floor() as i32) - 2).clamp(0, w);
+                        let x1 = ((region[0] + region[2]).ceil() as i32 + 2).clamp(0, w);
+                        let y0 = (h - ((region[1] + region[3]).ceil() as i32) - 2).clamp(0, h);
+                        let y1 = (h - (region[1].floor() as i32) + 2).clamp(0, h);
+                        if x1 <= x0 || y1 <= y0 {
+                            continue;
+                        }
+                        gl.enable(glow::SCISSOR_TEST);
+                        gl.scissor(x0, y0, x1 - x0, y1 - y0);
                         // 1. rasterize into the (multisampled) intermediate target
                         let raster_fbo = if gpu.max_samples > 1 { pt.msaa_fbo } else { pt.resolve_fbo };
                         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(raster_fbo));
@@ -427,8 +446,9 @@ impl GlRenderer {
                         if gpu.max_samples > 1 {
                             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(pt.msaa_fbo));
                             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(pt.resolve_fbo));
-                            gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+                            gl.blit_framebuffer(x0, y0, x1, y1, x0, y0, x1, y1, glow::COLOR_BUFFER_BIT, glow::NEAREST);
                         }
+                        gl.disable(glow::SCISSOR_TEST);
                         // 3. composite onto the target
                         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, target);
                         let program = Self::program(gpu, Kind::PathSprite);

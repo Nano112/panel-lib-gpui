@@ -104,6 +104,12 @@ unsafe extern "C" {
 
 #[ctor]
 unsafe fn build_classes() {
+    // panel-lib-gpui hot reload: a second copy of this library in the same process finds its classes already
+    // registered (by the first copy, which stays mapped). Reuse them instead of panicking in ClassDecl::new.
+    if objc::runtime::Class::get("GPUIWindow").is_some() {
+        unsafe { WINDOW_CLASS = objc::runtime::Class::get("GPUIWindow").map_or(ptr::null(), |c| c as *const Class); PANEL_CLASS = objc::runtime::Class::get("GPUIPanel").map_or(ptr::null(), |c| c as *const Class); VIEW_CLASS = objc::runtime::Class::get("GPUIView").map_or(ptr::null(), |c| c as *const Class); BLURRED_VIEW_CLASS = objc::runtime::Class::get("BlurredView").map_or(ptr::null(), |c| c as *const Class); }
+        return;
+    }
     unsafe {
         WINDOW_CLASS = build_window_class("GPUIWindow", class!(NSWindow));
         PANEL_CLASS = build_window_class("GPUIPanel", class!(NSPanel));

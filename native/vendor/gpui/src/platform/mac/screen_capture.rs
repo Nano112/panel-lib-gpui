@@ -276,6 +276,12 @@ pub(crate) fn get_sources() -> oneshot::Receiver<Result<Vec<Rc<dyn ScreenCapture
 
 #[ctor]
 unsafe fn build_classes() {
+    // panel-lib-gpui hot reload: a second copy of this library in the same process finds its classes already
+    // registered (by the first copy, which stays mapped). Reuse them instead of panicking in ClassDecl::new.
+    if objc::runtime::Class::get("GPUIStreamDelegate").is_some() {
+        unsafe { DELEGATE_CLASS = objc::runtime::Class::get("GPUIStreamDelegate").map_or(ptr::null(), |c| c as *const Class); OUTPUT_CLASS = objc::runtime::Class::get("GPUIStreamOutput").map_or(ptr::null(), |c| c as *const Class); }
+        return;
+    }
     let mut decl = ClassDecl::new("GPUIStreamDelegate", class!(NSObject)).unwrap();
     unsafe {
         decl.add_method(

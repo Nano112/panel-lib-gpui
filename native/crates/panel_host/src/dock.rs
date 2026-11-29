@@ -1,0 +1,163 @@
+//! Docking: user panels as gpui-component dock panels (tab groups, splits, resizable side docks), plus
+//! the transparent "game" panel that fills the dock's center so Minecraft shows through. Dropping a
+//! dragged tab on the game area floats it; a docked panel's toolbar has a float button too.
+use crate::{
+    model::UiModel,
+    style::*,
+    widgets::{Ctx, render_nodes},
+};
+use gpui::{
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, canvas, div, px,
+};
+use gpui_component::{
+    IconName,
+    button::Button,
+    dock::{DragPanel, Panel, PanelControl, PanelEvent, TabPanel},
+};
+use std::{cell::{Cell, RefCell}, rc::Rc};
+
+/// (panel id, drop position) requests to float a docked panel; consumed by the overlay.
+pub type FloatQueue = Rc<RefCell<Vec<(String, Option<Point<Pixels>>)>>>;
+
+pub struct DockPanel {
+    pub id: String,
+    model: Entity<UiModel>,
+    focus: FocusHandle,
+    float_req: FloatQueue,
+    /// The tab group currently holding this panel (None once removed: closed, or about to float).
+    pub tab_panel: Option<WeakEntity<TabPanel>>,
+    _obs: Subscription,
+}
+
+impl DockPanel {
+    pub fn new(id: String, model: Entity<UiModel>, float_req: FloatQueue, cx: &mut Context<Self>) -> Self {
+        let _obs = cx.observe(&model, |_, _, cx| cx.notify());
+        Self { id, model, focus: cx.focus_handle(), float_req, tab_panel: None, _obs }
+    }
+
+    fn title_text(&self, cx: &App) -> SharedString {
+        self.model.read(cx).tree.panels.iter().find(|p| p.id == self.id).map_or_else(|| self.id.clone().into(), |p| p.title.clone().into())
+    }
+}
+
+impl EventEmitter<PanelEvent> for DockPanel {}
+impl Focusable for DockPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Panel for DockPanel {
+    fn panel_name(&self) -> &'static str {
+        "panellib.panel"
+    }
+    fn tab_name(&self, cx: &App) -> Option<SharedString> {
+        Some(self.title_text(cx))
+    }
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.title_text(cx)
+    }
+    fn zoomable(&self, _: &App) -> Option<PanelControl> {
+        Some(PanelControl::Menu)
+    }
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+    fn toolbar_buttons(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<Vec<Button>> {
+        let (q, id) = (self.float_req.clone(), self.id.clone());
+        Some(vec![
+            Button::new(SharedString::from(format!("float:{}", self.id)))
+                .icon(IconName::ExternalLink)
+                .tooltip("Float")
+                .on_click(move |_, window, _| {
+                    q.borrow_mut().push((id.clone(), None));
+                    window.refresh();
+                }),
+        ])
+    }
+    fn on_added_to(&mut self, tab_panel: WeakEntity<TabPanel>, _: &mut Window, _: &mut Context<Self>) {
+        self.tab_panel = Some(tab_panel);
+    }
+    fn on_removed(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.tab_panel = None;
+    }
+}
+
+impl Render for DockPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let spec = self.model.read(cx).tree.panels.iter().find(|p| p.id == self.id).cloned();
+        let accent = self.model.read(cx).tree.accent.as_deref().and_then(parse_hex).unwrap_or(c(0x5b8def));
+        let body = spec
+            .map(|p| {
+                let ctx = Ctx { model: self.model.clone(), panel: p.id.clone(), accent };
+                render_nodes(&p.body, &ctx, window, cx)
+            })
+            .unwrap_or_default();
+        div()
+            .id(SharedString::from(format!("dock-body:{}", self.id)))
+            .size_full()
+            .bg(surface())
+            .text_color(text())
+            .text_size(px(13.))
+            .overflow_y_scroll()
+            .child(div().p(px(10.)).flex().flex_col().gap(px(8.)).children(body))
+    }
+}
+
+/// Center of the dock: paints nothing, records its bounds (the pass-through region), accepts tab drops.
+pub struct GamePanel {
+    focus: FocusHandle,
+    pub bounds: Rc<Cell<Bounds<Pixels>>>,
+    float_req: FloatQueue,
+    accent: Rc<Cell<gpui::Hsla>>,
+}
+
+impl GamePanel {
+    pub fn new(bounds: Rc<Cell<Bounds<Pixels>>>, float_req: FloatQueue, accent: Rc<Cell<gpui::Hsla>>, cx: &mut Context<Self>) -> Self {
+        Self { focus: cx.focus_handle(), bounds, float_req, accent }
+    }
+}
+
+impl EventEmitter<PanelEvent> for GamePanel {}
+impl Focusable for GamePanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Panel for GamePanel {
+    fn panel_name(&self) -> &'static str {
+        "panellib.game"
+    }
+    fn closable(&self, _: &App) -> bool {
+        false
+    }
+    fn zoomable(&self, _: &App) -> Option<PanelControl> {
+        None
+    }
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+}
+
+impl Render for GamePanel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let b = self.bounds.clone();
+        let q = self.float_req.clone();
+        let accent = self.accent.get();
+        div()
+            .id("game-area")
+            .size_full()
+            .relative()
+            .drag_over::<DragPanel>(move |s, _, _, _| s.bg(accent.opacity(0.10)).border_2().border_color(accent.opacity(0.7)))
+            .on_drop(move |drag: &DragPanel, window, cx| {
+                if let Ok(p) = drag.panel.view().downcast::<DockPanel>() {
+                    let id = p.read(cx).id.clone();
+                    q.borrow_mut().push((id, Some(window.mouse_position())));
+                    window.refresh();
+                }
+            })
+            .child(canvas(move |bounds, _, _| b.set(bounds), |_, _, _, _| {}).absolute().size_full())
+    }
+}

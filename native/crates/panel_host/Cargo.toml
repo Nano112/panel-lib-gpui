@@ -16,6 +16,10 @@ path = "src/bin/offscreen.rs"
 name = "overlay_test"
 path = "src/bin/overlay_test.rs"
 
+
+[[bin]]
+name = "gallery"
+path = "src/bin/gallery.rs"
 [dependencies]
 gpui.workspace = true
 anyhow.workspace = true

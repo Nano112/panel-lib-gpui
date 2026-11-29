@@ -1,96 +1,411 @@
-//! The overlay root view: toolbar with per-mod menus, floating draggable panels, confirm modal.
-//! Everything that should capture the mouse is marked .occlude(), so it has a hitbox; the empty game
-//! area has none, which is how the host decides to pass input through to Minecraft.
-use crate::protocol::{MenuSpec, ModalSpec, Node, PanelSpec, UiEvent, UiTree};
+//! The overlay root view: toolbar with per-mod menus, a DockArea whose center is the (transparent,
+//! pass-through) game, floating panels on top, dock guides while dragging a floating panel, and the
+//! confirm modal. Placement of each panel (float / left / right / bottom) is owned here; Kotlin only
+//! says which panels are open and where they start.
+use crate::{
+    dock::{DockPanel, FloatQueue, GamePanel},
+    model::UiModel,
+    protocol::{Command, MenuSpec, ModalSpec, PanelSpec, UiEvent, UiTree},
+    style::*,
+    widgets::{Ctx, render_nodes},
+};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, DispatchPhase, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, canvas, deferred, div, hsla, point,
-    prelude::FluentBuilder as _, px, relative, rgb,
+    AnyElement, App, AppContext as _, Axis, Bounds, Context, DispatchPhase, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, canvas, deferred, div, hsla, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Sizable as _,
+    IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
-    input::{Input, InputEvent, InputState},
+    dock::{DockArea, DockEvent, DockItem, DockPlacement, PanelView},
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
-
-pub type Events = Rc<RefCell<Vec<UiEvent>>>;
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 pub const TOOLBAR_H: f32 = 30.;
+const GUIDE_EDGE: f32 = 56.;
 
-fn c(hex: u32) -> Hsla {
-    rgb(hex).into()
-}
-fn surface() -> Hsla {
-    let mut h = c(0x16171b);
-    h.a = 0.97;
-    h
-}
-fn surface2() -> Hsla {
-    c(0x1f2026)
-}
-fn border() -> Hsla {
-    c(0x2d2f37)
-}
-fn text() -> Hsla {
-    c(0xe6e7ea)
-}
-fn text_dim() -> Hsla {
-    c(0x8b8f98)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    Float,
+    Left,
+    Right,
+    Bottom,
 }
 
-pub fn parse_hex(s: &str) -> Option<Hsla> {
-    let s = s.trim_start_matches('#');
-    let v = u32::from_str_radix(s, 16).ok()?;
-    Some(match s.len() {
-        6 => c(v),
-        8 => gpui::rgba(v).into(),
-        _ => return None,
-    })
+impl Place {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "float" => Self::Float,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "bottom" => Self::Bottom,
+            _ => return None,
+        })
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Float => "float",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+        }
+    }
+    fn dock(self) -> Option<DockPlacement> {
+        match self {
+            Self::Float => None,
+            Self::Left => Some(DockPlacement::Left),
+            Self::Right => Some(DockPlacement::Right),
+            Self::Bottom => Some(DockPlacement::Bottom),
+        }
+    }
+    fn from_dock(p: DockPlacement) -> Self {
+        match p {
+            DockPlacement::Left => Self::Left,
+            DockPlacement::Right => Self::Right,
+            DockPlacement::Bottom => Self::Bottom,
+            DockPlacement::Center => Self::Float,
+        }
+    }
 }
 
-struct InputSlot {
-    state: Entity<InputState>,
-    last_tree_value: String,
-    _sub: Subscription,
-}
+const SIDES: [DockPlacement; 3] = [DockPlacement::Left, DockPlacement::Right, DockPlacement::Bottom];
 
 pub struct Overlay {
-    pub tree: UiTree,
-    events: Events,
+    pub model: Entity<UiModel>,
+    pub dock_area: Entity<DockArea>,
+    pub game_bounds: Rc<Cell<Bounds<Pixels>>>,
+    accent_cell: Rc<Cell<Hsla>>,
+    float_req: FloatQueue,
+    panels: HashMap<String, Entity<DockPanel>>,
+    pub placement: HashMap<String, Place>,
+    /// Where a panel was last, so re-opening it restores that.
+    last_place: HashMap<String, Place>,
+    pending_import: HashMap<String, Place>,
     pub positions: HashMap<String, Point<Pixels>>,
+    /// Floating z-order, topmost last.
     pub order: Vec<String>,
     pub drag: Option<(String, Point<Pixels>)>,
+    pub guide: Option<Place>,
     pub open_menu: Option<String>,
-    inputs: HashMap<String, InputSlot>,
+    /// Recent commands with their outcome, for debug_json.
+    pub cmd_log: Vec<String>,
     spawned: usize,
+    _subs: Vec<Subscription>,
 }
 
 impl Overlay {
-    pub fn new(events: Events) -> Self {
+    pub fn new(model: Entity<UiModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let game_bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
+        let float_req: FloatQueue = Rc::default();
+        let accent_cell = Rc::new(Cell::new(c(0x5b8def)));
+        let dock_area = cx.new(|cx| {
+            let mut d = DockArea::new("panellib-dock", Some(1), window, cx);
+            d.set_toggle_button_visible(false, cx);
+            d
+        });
+        let game = cx.new(|cx| GamePanel::new(game_bounds.clone(), float_req.clone(), accent_cell.clone(), cx));
+        dock_area.update(cx, |d, cx| d.set_center(DockItem::panel(Arc::new(game)), window, cx));
+        let subs = vec![
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&dock_area, |_, _, _: &DockEvent, cx| cx.notify()),
+        ];
         Self {
-            tree: UiTree::default(),
-            events,
+            model,
+            dock_area,
+            game_bounds,
+            accent_cell,
+            float_req,
+            panels: HashMap::new(),
+            placement: HashMap::new(),
+            last_place: HashMap::new(),
+            pending_import: HashMap::new(),
             positions: HashMap::new(),
             order: Vec::new(),
             drag: None,
+            guide: None,
             open_menu: None,
-            inputs: HashMap::new(),
+            cmd_log: Vec::new(),
             spawned: 0,
+            _subs: subs,
         }
     }
 
-    pub fn set_tree(&mut self, tree: UiTree, cx: &mut Context<Self>) {
-        if self.tree != tree {
-            self.tree = tree;
-            cx.notify();
+    fn tree<'a>(&self, cx: &'a App) -> &'a UiTree {
+        &self.model.read(cx).tree
+    }
+
+    fn emit(&self, cx: &App, e: UiEvent) {
+        self.model.read(cx).emit(e);
+    }
+
+    pub fn set_tree(&mut self, tree: UiTree, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.model.read(cx).tree != tree;
+        if changed {
+            self.model.update(cx, |m, cx| {
+                m.tree = tree;
+                m.gc();
+                cx.notify();
+            });
+            self.sync(window, cx);
         }
     }
 
-    fn emit(&self, e: UiEvent) {
-        self.events.borrow_mut().push(e);
+    pub fn any_docked(&self) -> bool {
+        self.placement.values().any(|p| *p != Place::Float)
+    }
+
+    /// Topmost floating panel (Escape closes it).
+    pub fn top_panel(&self) -> Option<String> {
+        self.order.last().cloned()
+    }
+
+    fn panel_entity(&mut self, id: &str, cx: &mut Context<Self>) -> Entity<DockPanel> {
+        if let Some(p) = self.panels.get(id) {
+            return p.clone();
+        }
+        let (model, q) = (self.model.clone(), self.float_req.clone());
+        let id_s = id.to_string();
+        let e = cx.new(|cx| DockPanel::new(id_s, model, q, cx));
+        self.panels.insert(id.to_string(), e.clone());
+        e
+    }
+
+    /// Bring placements in line with the set of open panels from Kotlin.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let specs: Vec<(String, Option<String>)> = self.tree(cx).panels.iter().map(|p| (p.id.clone(), p.dock.clone())).collect();
+        let open: HashSet<&str> = specs.iter().map(|s| s.0.as_str()).collect();
+        let gone: Vec<String> = self.placement.keys().filter(|id| !open.contains(id.as_str())).cloned().collect();
+        for id in gone {
+            self.detach(&id, window, cx);
+            if let Some(p) = self.placement.remove(&id) {
+                self.last_place.insert(id.clone(), p);
+            }
+            self.order.retain(|x| x != &id);
+        }
+        for (id, dock) in specs {
+            if !self.placement.contains_key(&id) {
+                let place = self
+                    .pending_import
+                    .remove(&id)
+                    .or_else(|| self.last_place.get(&id).copied())
+                    .or_else(|| dock.as_deref().and_then(Place::parse))
+                    .unwrap_or(Place::Float);
+                self.place(&id, place, None, window, cx);
+            }
+        }
+        self.cleanup_docks(window, cx);
+    }
+
+    /// Take a panel out of whatever tab group holds it.
+    fn detach(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.panels.get(id).cloned() else { return };
+        let tab = panel.read(cx).tab_panel.as_ref().and_then(|w| w.upgrade());
+        if let Some(tab) = tab {
+            let view: Arc<dyn PanelView> = Arc::new(panel);
+            tab.update(cx, |t, cx| t.remove_panel(view, window, cx));
+        }
+    }
+
+    fn cleanup_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for side in SIDES {
+            let empty = {
+                let d = self.dock_area.read(cx);
+                d.has_dock(side) && d.dock_panels(side, cx).is_empty()
+            };
+            if empty {
+                self.dock_area.update(cx, |d, cx| d.clear_dock(side, window, cx));
+            }
+        }
+    }
+
+    fn new_dock(&mut self, side: DockPlacement, groups: Vec<Vec<Arc<dyn PanelView>>>, size: Option<f32>, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = self.dock_area.downgrade();
+        let axis = if side == DockPlacement::Bottom { Axis::Horizontal } else { Axis::Vertical };
+        let items: Vec<DockItem> = groups.into_iter().filter(|g| !g.is_empty()).map(|g| DockItem::tabs(g, &weak, window, cx)).collect();
+        if items.is_empty() {
+            return;
+        }
+        let item = DockItem::split(axis, items, &weak, window, cx);
+        let size = Some(px(size.unwrap_or(if side == DockPlacement::Bottom { 230. } else { 320. })));
+        self.dock_area.update(cx, |d, cx| match side {
+            DockPlacement::Left => d.set_left_dock(item, size, true, window, cx),
+            DockPlacement::Right => d.set_right_dock(item, size, true, window, cx),
+            DockPlacement::Bottom => d.set_bottom_dock(item, size, true, window, cx),
+            DockPlacement::Center => {}
+        });
+    }
+
+    /// Move a panel to \`place\`. Docking into an existing side dock joins its first tab group.
+    pub fn place(&mut self, id: &str, place: Place, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.placement.get(id).is_some_and(|p| *p != Place::Float) {
+            self.detach(id, window, cx);
+            self.cleanup_docks(window, cx);
+        }
+        match place.dock() {
+            None => {
+                if let Some(at) = at {
+                    self.positions.insert(id.to_string(), at - point(px(100.), px(14.)));
+                } else if !self.positions.contains_key(id) {
+                    let n = self.spawned as f32;
+                    self.spawned += 1;
+                    self.positions.insert(id.to_string(), point(px(64. + 36. * (n % 8.)), px(TOOLBAR_H + 28. + 36. * (n % 8.))));
+                }
+                self.order.retain(|x| x != id);
+                self.order.push(id.to_string());
+            }
+            Some(side) => {
+                let panel = self.panel_entity(id, cx);
+                let view: Arc<dyn PanelView> = Arc::new(panel);
+                let tab = self.dock_area.read(cx).dock_tab_panel(side, cx);
+                match tab {
+                    Some(tab) => tab.update(cx, |t, cx| t.add_panel(view, window, cx)),
+                    None => {
+                        if self.dock_area.read(cx).has_dock(side) {
+                            self.dock_area.update(cx, |d, cx| d.clear_dock(side, window, cx));
+                        }
+                        self.new_dock(side, vec![vec![view]], None, window, cx);
+                    }
+                }
+                self.order.retain(|x| x != id);
+            }
+        }
+        self.placement.insert(id.to_string(), place);
+        self.last_place.insert(id.to_string(), place);
+        cx.notify();
+    }
+
+    /// The side each docked panel is really in now (the user may have dragged it between docks).
+    fn actual_sides(&self, cx: &App) -> HashMap<String, Place> {
+        let mut out = HashMap::new();
+        let d = self.dock_area.read(cx);
+        for side in SIDES {
+            for v in d.dock_panels(side, cx) {
+                if let Ok(p) = v.view().downcast::<DockPanel>() {
+                    out.insert(p.read(cx).id.clone(), Place::from_dock(side));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn command(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let summary = format!("{cmd:?}");
+        let r = self.run_command(cmd, window, cx);
+        let sides = self.actual_sides(cx);
+        let mut placed: Vec<String> = sides.iter().map(|(k, v)| format!("{k}={}", v.name())).collect();
+        placed.sort();
+        self.cmd_log.push(format!("{} -> [{}]", summary.chars().take(160).collect::<String>(), placed.join(" ")));
+        if self.cmd_log.len() > 10 {
+            self.cmd_log.remove(0);
+        }
+        r
+    }
+
+    fn run_command(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        match cmd {
+            Command::Dock { panel, to } => {
+                if let Some(p) = Place::parse(&to) {
+                    if self.placement.contains_key(&panel) {
+                        self.place(&panel, p, None, window, cx);
+                    } else {
+                        self.last_place.insert(panel, p);
+                    }
+                }
+                None
+            }
+            Command::Layout { left, right, bottom, float, sizes } => {
+                let ids: Vec<String> = self.placement.keys().cloned().collect();
+                for id in &ids {
+                    self.detach(id, window, cx);
+                }
+                for side in SIDES {
+                    if self.dock_area.read(cx).has_dock(side) {
+                        self.dock_area.update(cx, |d, cx| d.clear_dock(side, window, cx));
+                    }
+                }
+                let mut placed: HashSet<String> = HashSet::new();
+                for (side, groups, key) in [(DockPlacement::Left, left, "left"), (DockPlacement::Right, right, "right"), (DockPlacement::Bottom, bottom, "bottom")] {
+                    let mut views = Vec::new();
+                    for g in groups {
+                        let mut gv = Vec::new();
+                        for id in g {
+                            if placed.insert(id.clone()) {
+                                let e = self.panel_entity(&id, cx);
+                                gv.push(Arc::new(e) as Arc<dyn PanelView>);
+                                self.placement.insert(id.clone(), Place::from_dock(side));
+                                self.last_place.insert(id.clone(), Place::from_dock(side));
+                                self.order.retain(|x| x != &id);
+                            }
+                        }
+                        views.push(gv);
+                    }
+                    self.new_dock(side, views, sizes.get(key).copied(), window, cx);
+                }
+                // Everything else that is open floats.
+                for id in float.into_iter().chain(ids) {
+                    if placed.insert(id.clone()) {
+                        self.placement.insert(id.clone(), Place::Float);
+                        self.last_place.insert(id.clone(), Place::Float);
+                        if !self.order.contains(&id) {
+                            self.place(&id, Place::Float, None, window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+                None
+            }
+            Command::Profile { .. } => None,
+            Command::Export => {
+                let sides = self.actual_sides(cx);
+                let placements: serde_json::Map<String, serde_json::Value> = self
+                    .placement
+                    .iter()
+                    .map(|(id, p)| (id.clone(), sides.get(id).copied().unwrap_or(*p).name().into()))
+                    .collect();
+                let positions: serde_json::Map<String, serde_json::Value> =
+                    self.positions.iter().map(|(id, p)| (id.clone(), serde_json::json!([f32::from(p.x), f32::from(p.y)]))).collect();
+                Some(serde_json::json!({"placements": placements, "positions": positions}).to_string())
+            }
+            Command::Import { placements, positions } => {
+                for (id, p) in placements {
+                    if let Some(p) = Place::parse(&p) {
+                        self.pending_import.insert(id, p);
+                    }
+                }
+                for (id, [x, y]) in positions {
+                    self.positions.insert(id, point(px(x), px(y)));
+                }
+                None
+            }
+        }
+    }
+
+    pub fn debug(&self, cx: &App) -> serde_json::Value {
+        let sides = self.actual_sides(cx);
+        let placements: serde_json::Map<String, serde_json::Value> =
+            self.placement.iter().map(|(id, p)| (id.clone(), sides.get(id).copied().unwrap_or(*p).name().into())).collect();
+        let d = self.dock_area.read(cx);
+        let docks: serde_json::Map<String, serde_json::Value> = SIDES
+            .iter()
+            .filter(|s| d.has_dock(**s))
+            .map(|s| {
+                let ids: Vec<String> = d.dock_panels(*s, cx).iter().filter_map(|v| v.view().downcast::<DockPanel>().ok()).map(|p| p.read(cx).id.clone()).collect();
+                (Place::from_dock(*s).name().to_string(), serde_json::json!({"panels": ids, "size": d.dock_size(*s, cx).map(f32::from)}))
+            })
+            .collect();
+        let g = self.game_bounds.get();
+        serde_json::json!({
+            "placements": placements,
+            "docks": docks,
+            "game": [f32::from(g.origin.x), f32::from(g.origin.y), f32::from(g.size.width), f32::from(g.size.height)],
+            "guide": self.guide.map(|p| p.name()),
+            "commands": self.cmd_log,
+        })
     }
 
     fn raise(&mut self, id: &str) {
@@ -100,148 +415,27 @@ impl Overlay {
         }
     }
 
-    /// Topmost panel first (for Escape → close top panel).
-    pub fn top_panel(&self) -> Option<String> {
-        self.order.last().cloned()
-    }
-
-    fn sync_panels(&mut self, viewport: gpui::Size<Pixels>) {
-        let ids: Vec<String> = self.tree.panels.iter().map(|p| p.id.clone()).collect();
-        self.order.retain(|id| ids.contains(id));
-        for id in &ids {
-            if !self.order.contains(id) {
-                self.order.push(id.clone());
-                if !self.positions.contains_key(id) {
-                    let n = self.spawned as f32;
-                    self.spawned += 1;
-                    self.positions.insert(id.clone(), point(px(48. + 36. * (n % 8.)), px(TOOLBAR_H + 24. + 36. * (n % 8.))));
-                }
-            }
-        }
-        // Keep panels reachable after a resize.
-        for p in &self.tree.panels {
-            if let Some(pos) = self.positions.get_mut(&p.id) {
-                *pos = clamp_pos(*pos, p.w, viewport);
-            }
-        }
-        if let Some(m) = &self.open_menu {
-            if !self.tree.menus.iter().any(|x| &x.id == m) {
-                self.open_menu = None;
-            }
-        }
-    }
-
-    fn input_state(&mut self, full: &str, value: &str, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        if let Some(slot) = self.inputs.get_mut(full) {
-            if slot.last_tree_value != value {
-                slot.last_tree_value = value.to_string();
-                if slot.state.read(cx).value().as_ref() != value {
-                    let v = value.to_string();
-                    slot.state.update(cx, |s, cx| s.set_value(v, window, cx));
-                }
-            }
-            return slot.state.clone();
-        }
-        let (ph, v) = (placeholder.to_string(), value.to_string());
-        let state = cx.new(|cx| InputState::new(window, cx).placeholder(ph).default_value(v));
-        let events = self.events.clone();
-        let id = full.to_string();
-        let sub = cx.subscribe_in(&state, window, move |_, state: &Entity<InputState>, e: &InputEvent, _, cx| match e {
-            InputEvent::Change => {
-                let v = state.read(cx).value().to_string();
-                events.borrow_mut().push(UiEvent::new("change", id.clone()).with(v));
-            }
-            InputEvent::PressEnter { .. } => {
-                let v = state.read(cx).value().to_string();
-                events.borrow_mut().push(UiEvent::new("submit", id.clone()).with(v));
-            }
-            _ => {}
-        });
-        self.inputs.insert(full.to_string(), InputSlot { state: state.clone(), last_tree_value: value.to_string(), _sub: sub });
-        state
-    }
-
-    fn render_node(&mut self, panel: &str, node: &Node, accent: Hsla, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        match node {
-            Node::Text { s, dim } => div().when(*dim, |d| d.text_color(text_dim())).child(s.clone()).into_any_element(),
-            Node::Heading { s } => div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(s.clone()).into_any_element(),
-            Node::Button { id, label, variant } => {
-                let full = format!("{panel}/{id}");
-                let events = self.events.clone();
-                let b = Button::new(SharedString::from(full.clone())).label(label.clone()).small();
-                let b = match variant.as_deref() {
-                    Some("primary") => b.primary(),
-                    Some("danger") => b.danger(),
-                    Some("success") => b.success(),
-                    Some("warning") => b.warning(),
-                    _ => b,
-                };
-                b.on_click(move |_, _, _| events.borrow_mut().push(UiEvent::new("click", full.clone())))
-                    .into_any_element()
-            }
-            Node::Checkbox { id, label, checked } => {
-                let full = format!("{panel}/{id}");
-                let events = self.events.clone();
-                Checkbox::new(SharedString::from(full.clone()))
-                    .label(label.clone())
-                    .checked(*checked)
-                    .on_click(move |v: &bool, _, _| events.borrow_mut().push(UiEvent::new("toggle", full.clone()).with(*v)))
-                    .into_any_element()
-            }
-            Node::Input { id, value, placeholder } => {
-                let full = format!("{panel}/{id}");
-                let state = self.input_state(&full, value, placeholder, window, cx);
-                Input::new(&state).small().into_any_element()
-            }
-            Node::Progress { value } => div()
-                .h(px(6.))
-                .w_full()
-                .rounded_full()
-                .bg(surface2())
-                .child(div().h_full().w(relative(value.clamp(0., 1.))).rounded_full().bg(accent))
-                .into_any_element(),
-            Node::Tag { s, kind } => {
-                let col = match kind.as_deref() {
-                    Some("success") => c(0x3fb950),
-                    Some("danger") => c(0xf85149),
-                    Some("warning") => c(0xd29922),
-                    _ => accent,
-                };
-                div()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(px(4.))
-                    .text_size(px(11.))
-                    .bg(col.opacity(0.18))
-                    .text_color(col)
-                    .child(s.clone())
-                    .into_any_element()
-            }
-            Node::KeyValue { k, v } => div()
-                .flex()
-                .flex_row()
-                .child(div().flex_1().text_color(text_dim()).child(k.clone()))
-                .child(div().child(v.clone()))
-                .into_any_element(),
-            Node::Row { children } => {
-                let mut kids = Vec::with_capacity(children.len());
-                for ch in children {
-                    kids.push(self.render_node(panel, ch, accent, window, cx));
-                }
-                div().flex().flex_row().items_center().gap(px(8.)).children(kids).into_any_element()
-            }
-            Node::Separator => div().h(px(1.)).w_full().bg(border()).into_any_element(),
+    fn guide_for(&self, pos: Point<Pixels>, vp: gpui::Size<Pixels>) -> Option<Place> {
+        let (x, y) = (f32::from(pos.x), f32::from(pos.y));
+        let (w, h) = (f32::from(vp.width), f32::from(vp.height));
+        if y > h - GUIDE_EDGE {
+            Some(Place::Bottom)
+        } else if x < GUIDE_EDGE && y > TOOLBAR_H {
+            Some(Place::Left)
+        } else if x > w - GUIDE_EDGE && y > TOOLBAR_H {
+            Some(Place::Right)
+        } else {
+            None
         }
     }
 
     fn render_panel(&mut self, p: &PanelSpec, accent: Hsla, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let pos = self.positions[&p.id];
+        let pos = self.positions.get(&p.id).copied().unwrap_or(point(px(64.), px(64.)));
         let id = p.id.clone();
-        let mut body = Vec::with_capacity(p.body.len());
-        for n in &p.body {
-            body.push(self.render_node(&id, n, accent, window, cx));
-        }
+        let ctx = Ctx { model: self.model.clone(), panel: id.clone(), accent };
+        let body = render_nodes(&p.body, &ctx, window, cx);
         let dragging = self.drag.as_ref().is_some_and(|(d, _)| d == &id);
+        let dock_to = p.dock.as_deref().and_then(Place::parse).filter(|p| *p != Place::Float).unwrap_or(Place::Right);
         div()
             .id(SharedString::from(format!("panel:{id}")))
             .absolute()
@@ -257,6 +451,7 @@ impl Overlay {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .when(dragging && self.guide.is_some(), |d| d.opacity(0.55))
             .on_mouse_down(MouseButton::Left, cx.listener({
                 let id = id.clone();
                 move |this, _: &MouseDownEvent, _, cx| {
@@ -268,17 +463,19 @@ impl Overlay {
                 div()
                     .id(SharedString::from(format!("panel-title:{id}")))
                     .h(px(30.))
-                    .px(px(10.))
+                    .pl(px(10.))
+                    .pr(px(4.))
                     .flex()
                     .flex_row()
                     .items_center()
+                    .gap(px(2.))
                     .bg(surface2())
                     .border_b_1()
                     .border_color(border())
                     .on_mouse_down(MouseButton::Left, cx.listener({
                         let id = id.clone();
                         move |this, ev: &MouseDownEvent, _, cx| {
-                            let pos = this.positions[&id];
+                            let pos = this.positions.get(&id).copied().unwrap_or_default();
                             this.drag = Some((id.clone(), ev.position - pos));
                             this.raise(&id);
                             cx.notify();
@@ -287,22 +484,29 @@ impl Overlay {
                     .child(div().w(px(3.)).h(px(14.)).mr(px(8.)).rounded(px(2.)).bg(accent))
                     .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(p.title.clone()))
                     .child(
-                        div()
-                            .id(SharedString::from(format!("panel-close:{id}")))
-                            .size(px(20.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .text_color(text_dim())
-                            .hover(|s| s.bg(c(0x3a3d46)).text_color(text()))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        Button::new(SharedString::from(format!("panel-dock:{id}")))
+                            .icon(match dock_to {
+                                Place::Left => IconName::PanelLeft,
+                                Place::Bottom => IconName::PanelBottom,
+                                _ => IconName::PanelRight,
+                            })
+                            .ghost()
+                            .xsmall()
+                            .tooltip("Dock")
                             .on_click(cx.listener({
                                 let id = id.clone();
-                                move |this, _, _, _| this.emit(UiEvent::new("close", id.clone()))
-                            }))
-                            .child("✕"),
+                                move |this, _, window, cx| this.place(&id, dock_to, None, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("panel-close:{id}")))
+                            .icon(IconName::Close)
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener({
+                                let id = id.clone();
+                                move |this, _, _, cx| this.emit(cx, UiEvent::new("close", id.clone()))
+                            })),
                     ),
             )
             .child(
@@ -338,7 +542,7 @@ impl Overlay {
                 .when(!it.enabled, |d| d.text_color(text_dim()))
                 .when(it.enabled, |d| {
                     d.cursor_pointer().hover(|s| s.bg(surface2())).on_click(cx.listener(move |this, _, _, cx| {
-                        this.emit(UiEvent::new("menu", id.clone()));
+                        this.emit(cx, UiEvent::new("menu", id.clone()));
                         this.open_menu = None;
                         cx.notify();
                     }))
@@ -364,8 +568,8 @@ impl Overlay {
             .into_any_element()
     }
 
-    fn render_toolbar(&self, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
-        let menus = self.tree.menus.iter().map(|m| {
+    fn render_toolbar(&self, tree: &UiTree, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let menus = tree.menus.iter().map(|m| {
             let open = self.open_menu.as_deref() == Some(m.id.as_str());
             let id = m.id.clone();
             div()
@@ -385,7 +589,7 @@ impl Overlay {
                         }))
                         .child(m.title.clone()),
                 )
-                .when(open, |d| d.child(deferred(self.render_menu(m, cx)).with_priority(2)))
+                .when(open, |d| d.child(deferred(self.render_menu(m, cx)).with_priority(4)))
         });
         div()
             .id("toolbar")
@@ -406,7 +610,7 @@ impl Overlay {
             .child(div().text_color(accent).font_weight(FontWeight::SEMIBOLD).mr(px(10.)).child("panel-lib"))
             .children(menus)
             .child(div().flex_1())
-            .when_some(self.tree.status.clone(), |d, s| d.child(div().text_color(text_dim()).text_size(px(12.)).child(s)))
+            .when_some(tree.status.clone(), |d, s| d.child(div().text_color(text_dim()).text_size(px(12.)).child(s)))
             .into_any_element()
     }
 
@@ -444,14 +648,43 @@ impl Overlay {
                             .justify_end()
                             .gap(px(8.))
                             .child(Button::new("modal-cancel").label(m.cancel.clone()).small().on_click(cx.listener(
-                                move |this, _, _, _| this.emit(UiEvent::new("modal", no_id.clone()).with(false)),
+                                move |this, _, _, cx| this.emit(cx, UiEvent::new("modal", no_id.clone()).with(false)),
                             )))
-                            .child(confirm.on_click(cx.listener(move |this, _, _, _| {
-                                this.emit(UiEvent::new("modal", yes_id.clone()).with(true))
+                            .child(confirm.on_click(cx.listener(move |this, _, _, cx| {
+                                this.emit(cx, UiEvent::new("modal", yes_id.clone()).with(true))
                             }))),
                     ),
             )
             .into_any_element()
+    }
+
+    fn render_guide(&self, accent: Hsla, vp: gpui::Size<Pixels>) -> Option<AnyElement> {
+        let g = self.guide?;
+        let label = match g {
+            Place::Left => "Dock left",
+            Place::Right => "Dock right",
+            Place::Bottom => "Dock bottom",
+            Place::Float => return None,
+        };
+        let body_h = vp.height - px(TOOLBAR_H);
+        let d = div()
+            .absolute()
+            .bg(accent.opacity(0.16))
+            .border_2()
+            .border_color(accent.opacity(0.8))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(accent)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(label);
+        let d = match g {
+            Place::Left => d.left(px(4.)).top(px(TOOLBAR_H + 4.)).w(px(312.)).h(body_h - px(8.)),
+            Place::Right => d.right(px(4.)).top(px(TOOLBAR_H + 4.)).w(px(312.)).h(body_h - px(8.)),
+            _ => d.left(px(4.)).bottom(px(4.)).w(vp.width - px(8.)).h(px(222.)),
+        };
+        Some(d.into_any_element())
     }
 }
 
@@ -464,27 +697,61 @@ fn clamp_pos(p: Point<Pixels>, w: f32, vp: gpui::Size<Pixels>) -> Point<Pixels> 
 impl Render for Overlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        self.sync_panels(viewport);
-        let accent = self.tree.accent.as_deref().and_then(parse_hex).unwrap_or(c(0x5b8def));
-        let order = self.order.clone();
-        let mut panels = Vec::with_capacity(order.len());
-        for id in &order {
-            if let Some(p) = self.tree.panels.iter().find(|p| &p.id == id).cloned() {
-                panels.push(self.render_panel(&p, accent, window, cx));
+        // Floats requested from dock toolbars or by dropping a tab on the game area.
+        let reqs: Vec<_> = self.float_req.borrow_mut().drain(..).collect();
+        for (id, at) in reqs {
+            if self.placement.contains_key(&id) {
+                self.place(&id, Place::Float, at, window, cx);
             }
         }
-        let toolbar = self.render_toolbar(accent, cx);
-        let modal = self.tree.modal.clone().map(|m| self.render_modal(&m, cx));
+        // Docked panels the user closed from their tab (no longer in any tab group).
+        let closed: Vec<String> = self
+            .placement
+            .iter()
+            .filter(|(id, p)| **p != Place::Float && self.panels.get(*id).is_none_or(|e| e.read(cx).tab_panel.is_none()))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in closed {
+            self.placement.remove(&id);
+            self.emit(cx, UiEvent::new("close", id));
+        }
+        self.sync(window, cx);
+
+        let tree = self.model.read(cx).tree.clone();
+        let accent = tree.accent.as_deref().and_then(parse_hex).unwrap_or(c(0x5b8def));
+        self.accent_cell.set(accent);
+        for p in &tree.panels {
+            if let Some(pos) = self.positions.get_mut(&p.id) {
+                *pos = clamp_pos(*pos, p.w, viewport);
+            }
+        }
+        if let Some(m) = &self.open_menu {
+            if !tree.menus.iter().any(|x| &x.id == m) {
+                self.open_menu = None;
+            }
+        }
+        let order = self.order.clone();
+        let mut floating = Vec::with_capacity(order.len());
+        for id in &order {
+            if let Some(p) = tree.panels.iter().find(|p| &p.id == id) {
+                floating.push(self.render_panel(p, accent, window, cx));
+            }
+        }
+        let toolbar = self.render_toolbar(&tree, accent, cx);
+        let modal = tree.modal.as_ref().map(|m| self.render_modal(m, cx));
+        let guide = self.render_guide(accent, viewport);
         let entity = cx.entity();
         div()
             .size_full()
             .relative()
             .text_color(text())
             .text_size(px(13.))
+            .child(div().absolute().top(px(TOOLBAR_H)).left_0().w_full().h(viewport.height - px(TOOLBAR_H)).child(self.dock_area.clone()))
             .child(toolbar)
-            .children(panels)
+            .children(floating)
+            .children(guide)
             .children(modal)
-            // Window-level drag tracking: no hitbox, so it never blocks pass-through.
+            // Window-level drag tracking for floating panels: no hitbox, so it never blocks pass-through.
             .child(
                 canvas(
                     |_, _, _| {},
@@ -496,17 +763,21 @@ impl Render for Overlay {
                             }
                             e.update(cx, |this, cx| {
                                 if let Some((id, off)) = this.drag.clone() {
-                                    let w = this.tree.panels.iter().find(|p| p.id == id).map_or(320., |p| p.w);
+                                    let w = this.model.read(cx).tree.panels.iter().find(|p| p.id == id).map_or(320., |p| p.w);
                                     this.positions.insert(id, clamp_pos(ev.position - off, w, viewport));
+                                    this.guide = this.guide_for(ev.position, viewport);
                                     cx.notify();
                                 }
                             });
                         });
                         let e = entity.clone();
-                        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx: &mut App| {
+                        window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx: &mut App| {
                             if phase == DispatchPhase::Bubble {
                                 e.update(cx, |this, cx| {
-                                    if this.drag.take().is_some() {
+                                    if let Some((id, _)) = this.drag.take() {
+                                        if let Some(g) = this.guide.take() {
+                                            this.place(&id, g, None, window, cx);
+                                        }
                                         cx.notify();
                                     }
                                 });

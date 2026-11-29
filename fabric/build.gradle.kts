@@ -66,6 +66,8 @@ loom {
             client()
             configName = "Fabric Client ($mcVersion)"
             runDir("run")
+            // Native hot reload: load the cargo output directly and reload it when it changes (see DevReload).
+            vmArg("-Dpanellib.gpui.devNative=" + nativeDir.resolve("target/$nativeProfile/$libName").absolutePath)
         }
     }
 }

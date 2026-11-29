@@ -3,11 +3,11 @@
 use crate::{gl_loader::GlLoader, host::Host};
 use gpui::{px, size};
 use jni::{
-    JNIEnv,
+    JNIEnv, JavaVM, NativeMethod,
     objects::{JClass, JString},
-    sys::{JNI_FALSE, JNI_TRUE, jboolean, jfloat, jint, jstring},
+    sys::{JNI_ERR, JNI_FALSE, JNI_TRUE, JNI_VERSION_1_8, jboolean, jfloat, jint, jstring},
 };
-use std::{cell::RefCell, panic::AssertUnwindSafe};
+use std::{cell::RefCell, ffi::c_void, panic::AssertUnwindSafe};
 
 enum State {
     Uninit,
@@ -177,4 +177,63 @@ pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_shutdown(_en
             }
         })
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_command(mut env: JNIEnv, _c: JClass, json: JString) -> jstring {
+    let Some(json) = jstr(&mut env, &json) else { return std::ptr::null_mut() };
+    let s = with_host(None, |h| match h.command_json(&json) {
+        Ok(r) => r,
+        Err(e) => {
+            log::error!(target: "panel_host", "bad command: {e}");
+            None
+        }
+    });
+    to_jstring(&mut env, s)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_gameViewport(mut env: JNIEnv, _c: JClass) -> jstring {
+    let s = with_host(None, |h| h.game_viewport().map(|[x, y, w, h]| format!("{x},{y},{w},{h}")));
+    to_jstring(&mut env, s)
+}
+
+/// Hot reload: each freshly loaded copy of this library binds Native's methods to itself. JNI resolves a
+/// native method once and keeps that binding, so without RegisterNatives a second System.load of a new
+/// copy would keep calling into the old one.
+#[unsafe(no_mangle)]
+pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
+    let Ok(mut env) = vm.get_env() else { return JNI_ERR };
+    macro_rules! m {
+        ($name:literal, $sig:literal, $f:ident) => {
+            NativeMethod { name: $name.into(), sig: $sig.into(), fn_ptr: $f as *mut c_void }
+        };
+    }
+    let methods = [
+        m!("frame", "(FFF)Z", Java_dev_harrison_panellibgpui_bridge_Native_frame),
+        m!("setTree", "(Ljava/lang/String;)V", Java_dev_harrison_panellibgpui_bridge_Native_setTree),
+        m!("pollEvents", "()Ljava/lang/String;", Java_dev_harrison_panellibgpui_bridge_Native_pollEvents),
+        m!("mouseMove", "(FF)V", Java_dev_harrison_panellibgpui_bridge_Native_mouseMove),
+        m!("mouseButton", "(IZI)Z", Java_dev_harrison_panellibgpui_bridge_Native_mouseButton),
+        m!("scroll", "(FF)Z", Java_dev_harrison_panellibgpui_bridge_Native_scroll),
+        m!("key", "(III)Z", Java_dev_harrison_panellibgpui_bridge_Native_key),
+        m!("text", "(Ljava/lang/String;)Z", Java_dev_harrison_panellibgpui_bridge_Native_text),
+        m!("wantsMouse", "(FF)Z", Java_dev_harrison_panellibgpui_bridge_Native_wantsMouse),
+        m!("wantsKeyboard", "()Z", Java_dev_harrison_panellibgpui_bridge_Native_wantsKeyboard),
+        m!("cursor", "()I", Java_dev_harrison_panellibgpui_bridge_Native_cursor),
+        m!("blur", "()V", Java_dev_harrison_panellibgpui_bridge_Native_blur),
+        m!("topPanel", "()Ljava/lang/String;", Java_dev_harrison_panellibgpui_bridge_Native_topPanel),
+        m!("debug", "()Ljava/lang/String;", Java_dev_harrison_panellibgpui_bridge_Native_debug),
+        m!("shutdown", "()V", Java_dev_harrison_panellibgpui_bridge_Native_shutdown),
+        m!("command", "(Ljava/lang/String;)Ljava/lang/String;", Java_dev_harrison_panellibgpui_bridge_Native_command),
+        m!("gameViewport", "()Ljava/lang/String;", Java_dev_harrison_panellibgpui_bridge_Native_gameViewport),
+    ];
+    match env.register_native_methods("dev/harrison/panellibgpui/bridge/Native", &methods) {
+        Ok(()) => JNI_VERSION_1_8,
+        Err(e) => {
+            eprintln!("[panel-gpui] RegisterNatives failed: {e}");
+            let _ = env.exception_clear();
+            JNI_VERSION_1_8
+        }
+    }
 }

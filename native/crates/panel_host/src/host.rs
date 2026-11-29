@@ -2,8 +2,9 @@
 //! Everything runs on the thread that owns the GL context (Minecraft's render thread).
 use crate::{
     assets::Assets,
-    overlay::{Events, Overlay},
-    protocol::UiTree,
+    model::{Events, UiModel},
+    overlay::{Overlay, TOOLBAR_H},
+    protocol::{Command, UiTree},
 };
 use gpui::{
     AnyWindowHandle, AppContext as _, Bounds, CursorStyle, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
@@ -30,6 +31,8 @@ pub struct Host {
     last_click: Option<(Instant, Point<Pixels>, MouseButton, usize)>,
     last_tree_json: String,
     pub frames: u64,
+    prof: Prof,
+    gl_finish: Option<unsafe extern "C" fn()>,
 }
 
 fn mods(bits: i32) -> Modifiers {
@@ -92,6 +95,8 @@ impl Host {
     /// # Safety
     /// A GL 3.2+ core context must be current on this thread, and stay current for every later call.
     pub unsafe fn new(loader: &mut dyn FnMut(&str) -> *const c_void, logical: Size<Pixels>, scale: f32) -> anyhow::Result<Self> {
+        let finish = loader("glFinish");
+        let gl_finish = (!finish.is_null()).then(|| unsafe { std::mem::transmute::<*const c_void, unsafe extern "C" fn()>(finish) });
         let app = unsafe { EmbeddedApp::new(Rc::new(HostServices), Assets, loader) };
         app.set_default_viewport(logical, scale);
         let events: Events = Rc::new(RefCell::new(Vec::new()));
@@ -116,7 +121,8 @@ impl Host {
                     ..Default::default()
                 },
                 move |window, cx| {
-                    let overlay = cx.new(|_| Overlay::new(events));
+                    let model = cx.new(|_| UiModel::new(events));
+                    let overlay = cx.new(|cx| Overlay::new(model, window, cx));
                     *slot.borrow_mut() = Some(overlay.clone());
                     cx.new(|cx| Root::new(overlay, window, cx))
                 },
@@ -138,6 +144,8 @@ impl Host {
             last_click: None,
             last_tree_json: String::new(),
             frames: 0,
+            prof: Prof::default(),
+            gl_finish,
         })
     }
 
@@ -145,11 +153,29 @@ impl Host {
         if json == self.last_tree_json {
             return Ok(());
         }
+        let t0 = std::time::Instant::now();
         let tree: UiTree = serde_json::from_str(json)?;
+        let t1 = std::time::Instant::now();
         self.last_tree_json = json.to_string();
-        let overlay = self.overlay.clone();
-        self.app.update(|cx| overlay.update(cx, |o, cx| o.set_tree(tree, cx)));
+        let (overlay, w) = (self.overlay.clone(), self.window);
+        self.app.update(|cx| {
+            let _ = w.update(cx, |_, window, cx| overlay.update(cx, |o, cx| o.set_tree(tree, window, cx)));
+        });
+        self.prof.add(0, t1 - t0);
+        self.prof.add(1, t1.elapsed());
+        self.prof.json_kb = json.len() as f32 / 1024.;
         Ok(())
+    }
+
+    /// Layout operations (dock / float / presets / export-import). Returns JSON for queries.
+    pub fn command_json(&mut self, json: &str) -> anyhow::Result<Option<String>> {
+        let cmd: Command = serde_json::from_str(json)?;
+        if let Command::Profile { gpu } = cmd {
+            self.prof.gpu = gpu;
+            return Ok(None);
+        }
+        let (overlay, w) = (self.overlay.clone(), self.window);
+        Ok(self.app.update(|cx| w.update(cx, |_, window, cx| overlay.update(cx, |o, cx| o.command(cmd, window, cx))).ok().flatten()))
     }
 
     pub fn drain_events_json(&mut self) -> Option<String> {
@@ -164,8 +190,17 @@ impl Host {
             self.viewport = (logical, scale);
             self.app.set_viewport(self.window, logical, scale);
         }
+        let t0 = std::time::Instant::now();
         self.app.pump(Duration::from_millis(4));
+        let t1 = std::time::Instant::now();
         self.app.frame(self.window, false);
+        self.prof.add(2, t1 - t0);
+        self.prof.add(3, t1.elapsed());
+        if self.prof.gpu {
+            let t2 = std::time::Instant::now();
+            unsafe { self.gl_finish() };
+            self.prof.add(4, t2.elapsed());
+        }
         self.frames += 1;
     }
 
@@ -239,13 +274,32 @@ impl Host {
         self.app.insert_text(self.window, s)
     }
 
-    pub fn wants_mouse(&self, x: f32, y: f32) -> bool {
-        self.app.blocks_mouse_at(self.window, point(px(x), px(y))) || self.overlay_dragging()
+    /// The game panel's rectangle (logical px) while panels are docked, so Minecraft can render into
+    /// exactly that area; None when nothing is docked (the game fills the window).
+    pub fn game_viewport(&self) -> Option<[f32; 4]> {
+        let o = self.overlay.clone();
+        self.app.update(|cx| {
+            let ov = o.read(cx);
+            let b = ov.game_bounds.get();
+            (ov.any_docked() && b.size.width > px(16.) && b.size.height > px(16.))
+                .then(|| [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)])
+        })
     }
 
-    fn overlay_dragging(&self) -> bool {
+    /// UI surfaces (occluding hitboxes), drags in progress, and the dock area outside the game panel.
+    pub fn wants_mouse(&self, x: f32, y: f32) -> bool {
+        let p = point(px(x), px(y));
+        if self.app.blocks_mouse_at(self.window, p) {
+            return true;
+        }
         let o = self.overlay.clone();
-        self.app.update(|cx| o.read(cx).drag.is_some())
+        self.app.update(|cx| {
+            let ov = o.read(cx);
+            if ov.drag.is_some() || cx.has_active_drag() {
+                return true;
+            }
+            ov.any_docked() && y >= TOOLBAR_H && !ov.game_bounds.get().contains(&p)
+        })
     }
 
     pub fn wants_keyboard(&self) -> bool {
@@ -283,11 +337,11 @@ impl Host {
 
     pub fn debug_json(&self) -> String {
         let o = self.overlay.clone();
-        let (positions, order, menu, drag) = self.app.update(|cx| {
+        let (positions, order, menu, drag, dock) = self.app.update(|cx| {
             let o = o.read(cx);
             let pos: serde_json::Map<String, serde_json::Value> =
                 o.positions.iter().map(|(k, v)| (k.clone(), serde_json::json!([f32::from(v.x), f32::from(v.y)]))).collect();
-            (pos, o.order.clone(), o.open_menu.clone(), o.drag.as_ref().map(|d| d.0.clone()))
+            (pos, o.order.clone(), o.open_menu.clone(), o.drag.as_ref().map(|d| d.0.clone()), o.debug(cx))
         });
         serde_json::json!({
             "frames": self.frames,
@@ -300,11 +354,41 @@ impl Host {
             "order": order,
             "openMenu": menu,
             "dragging": drag,
+            "dock": dock,
+            "profile": self.prof.json(),
         })
         .to_string()
     }
 
     pub fn shutdown(self) {
         self.app.shutdown();
+    }
+}
+
+/// Per-stage timings (exponential moving averages, ms) for debug_json.
+#[derive(Default)]
+pub struct Prof {
+    ms: [f32; 5],
+    pub json_kb: f32,
+    /// Also time a glFinish after each frame (GPU cost of the overlay); toggled by the "profile" command.
+    pub gpu: bool,
+}
+
+impl Prof {
+    fn add(&mut self, i: usize, d: Duration) {
+        let v = d.as_secs_f32() * 1000.;
+        self.ms[i] = if self.ms[i] == 0. { v } else { self.ms[i] * 0.9 + v * 0.1 };
+    }
+    fn json(&self) -> serde_json::Value {
+        let r = |v: f32| (v * 100.).round() / 100.;
+        serde_json::json!({"parse": r(self.ms[0]), "set_tree": r(self.ms[1]), "pump": r(self.ms[2]), "frame": r(self.ms[3]), "gpu_finish": r(self.ms[4]), "tree_kb": r(self.json_kb), "gpu": self.gpu})
+    }
+}
+
+impl Host {
+    unsafe fn gl_finish(&self) {
+        if let Some(f) = self.gl_finish {
+            unsafe { f() }
+        }
     }
 }

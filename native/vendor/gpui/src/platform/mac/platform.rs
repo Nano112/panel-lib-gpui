@@ -71,6 +71,12 @@ static mut APP_DELEGATE_CLASS: *const Class = ptr::null();
 
 #[ctor]
 unsafe fn build_classes() {
+    // panel-lib-gpui hot reload: a second copy of this library in the same process finds its classes already
+    // registered (by the first copy, which stays mapped). Reuse them instead of panicking in ClassDecl::new.
+    if objc::runtime::Class::get("GPUIApplication").is_some() {
+        unsafe { APP_CLASS = objc::runtime::Class::get("GPUIApplication").map_or(ptr::null(), |c| c as *const Class); APP_DELEGATE_CLASS = objc::runtime::Class::get("GPUIApplicationDelegate").map_or(ptr::null(), |c| c as *const Class); }
+        return;
+    }
     unsafe {
         APP_CLASS = {
             let mut decl = ClassDecl::new("GPUIApplication", class!(NSApplication)).unwrap();
