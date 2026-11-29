@@ -104,7 +104,7 @@ pub fn render_node(node: &Node, ix: usize, ctx: &Ctx, window: &mut Window, cx: &
             .when(*dim, |d| d.text_color(text_dim()))
             .when(*bold, |d| d.font_weight(FontWeight::SEMIBOLD))
             .when(*center, |d| d.text_center().flex().justify_center())
-            .when(*truncate, |d| d.min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis())
+            .when(*truncate, |d| d.w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis())
             .when_some(color.as_deref().and_then(parse_hex), |d, c| d.text_color(c))
             .when(*mono, |d| d.font_family(MONO).text_size(px(12.)))
             .when_some(*size, |d, s| d.text_size(px(s)))
