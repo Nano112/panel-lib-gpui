@@ -12,7 +12,11 @@ See [docs/architecture.md](docs/architecture.md) for the design, verification re
   folder in `fabric/run/<version>`.
 * All versions: `./gradlew buildAllVersions`, `./gradlew publishAllToMavenLocal`.
 * Dev test driver (any version, no MC-Inspector needed): `-PgpuiDriver=<file>` makes the client run commands
-  appended to that file (`key`, `text`, `click`, `open`, `shot`, `screen`, `button`; see `DevDriver.kt`).
+  appended to that file (`key`, `text`, `click`, `open`, `shot`, `screen`, `button`, `state`; see `DevDriver.kt`).
+* All versions at once: `scripts/smoke.py` starts one client per version in parallel (MC-Inspector's `fleet.py`),
+  drives the demo panel on each with the test driver and checks the reported state; screenshots land in
+  `build/smoke/`. `scripts/remote-smoke.sh [host]` syncs this checkout to a Linux machine, runs it there and copies
+  the screenshots back. On Linux the native library builds as `libpanel_host.so`.
   Input goes through Minecraft's own handlers, so the per-version input translation is exercised.
 * In-game verification (needs MC-Inspector ≥ 0.1.2 with synthetic-input isolation in `fabric/libs`):
   `/usr/bin/python3 scripts/verify_ingame.py`

@@ -28,6 +28,7 @@ import javax.imageio.ImageIO
  *     overlay                  toggle the overlay
  *     open <panel id>          open a panel
  *     shot <file.png>          save the presented frame, overlay included
+ *     state                    log overlay and demo state as JSON ([driver] state: {...}) for scripted checks
  *
  * Input goes through Minecraft's own KeyboardHandler and MouseHandler methods, so the input mixins and the per-version
  * translation (SDL scancodes and buttons on 26.3) run exactly as for real input. Results go to the log as [driver].
@@ -94,6 +95,7 @@ internal object DevDriver {
             "shot" -> pendingShot = arg.trim()
             "screen" -> describeScreen()
             "button" -> clickButton(arg.trim())
+            "state" -> PanelLibGpui.LOG.info("[driver] state: {}", stateJson())
             else -> error("unknown command")
         }
     }
@@ -106,6 +108,12 @@ internal object DevDriver {
         val widgets = screen.children().filterIsInstance<net.minecraft.client.gui.components.AbstractWidget>()
             .joinToString("; ") { w -> "'${w.message.string}' @ ${((w.x + w.width / 2) * gui).toInt()},${((w.y + w.height / 2) * gui).toInt()}" }
         PanelLibGpui.LOG.info("[driver] screen: {} [{}]", screen.javaClass.name, widgets)
+    }
+
+    private fun stateJson(): String {
+        val d = dev.harrison.panellibgpui.demo.DemoState
+        return "{\"overlay\":" + PanelLibGpui.debugState() + ",\"demo\":{\"counter\":" + d.counter +
+            ",\"name\":" + Json.write(d.name) + ",\"submitted\":" + Json.write(d.submitted) + "}}"
     }
 
     /** Clicks the first button on the open screen whose label contains [label]. */

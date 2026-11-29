@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Cross-version in-game smoke test: one dev client per Minecraft version, all at once, driven by DevDriver.
+
+Builds the versions, starts the clients with MC-Inspector's fleet.py (own game dir, world and port each), runs the
+same input script on every client through DevDriver (works on versions without MC-Inspector, e.g. 26.3), then checks
+the overlay and demo state each client reports and saves a screenshot per version.
+
+  scripts/smoke.py                          # every version
+  scripts/smoke.py --versions 26.1,26.3     # some
+  scripts/smoke.py --skip-build --keep      # reuse the last build, leave the clients running
+
+Needs: MC-Inspector's scripts/fleet.py (--fleet-py or $FLEET_PY) and a world per version saved by that version
+(--worlds <dir>/<version>/<world>), so no upgrade/downgrade prompt appears. Exit code 0 when every version passes.
+"""
+import argparse, json, os, re, subprocess, sys, threading, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FABRIC = os.path.join(ROOT, "fabric")
+VERSIONS = ["1.21.8", "1.21.9", "1.21.10", "1.21.11", "26.1", "26.2", "26.3"]
+
+# Window coordinates are for Minecraft's default 854x480 window. Numbers are pauses in ms.
+STEPS = [
+    "key 74", 1000,              # J: open the overlay
+    "open demo:main", 1000,
+    "shot {out}/{v}-overlay.png",
+    "click 101 15", 500,         # menu bar: open the menu
+    "shot {out}/{v}-menu.png",
+    "click 101 15", 300,         # close it
+    "click 233 341", 300,        # focus the text field
+    "text Hi 26!", 300,
+    "key 259", 300,              # backspace
+    "click 112 190", 500,        # increment the counter
+    "shot {out}/{v}-input.png", 500,
+    "state",
+]
+
+
+def sh(cmd, **kw):
+    print("+ " + " ".join(cmd), flush=True)
+    return subprocess.call(cmd, **kw)
+
+
+def fleet(a, *args):
+    return [sys.executable, a.fleet_py, "--dir", a.dir] + list(args)
+
+
+def log_of(a, idx):
+    return os.path.join(a.dir, str(idx), "client.log")
+
+
+def drive(a, inst, out, results):
+    v, idx = inst["version"], inst["index"]
+    drv = os.path.join(inst["dir"], "driver.txt")
+    with open(drv, "a") as f:
+        for s in STEPS:
+            if isinstance(s, int):
+                time.sleep(s / 1000)
+                continue
+            f.write(s.format(out=out, v=v) + "\n")
+            f.flush()
+            time.sleep(0.3)
+    deadline = time.time() + 30
+    state, failed = None, []
+    while time.time() < deadline:
+        with open(log_of(a, idx), errors="replace") as f:
+            text = f.read()
+        failed = re.findall(r"\[driver\] failed: (.*)", text)
+        m = re.findall(r"\[driver\] state: (\{.*)", text)
+        if m:
+            state = json.loads(m[-1])
+            break
+        time.sleep(0.5)
+    problems = ["driver failed: " + x for x in failed]
+    if state is None:
+        problems.append("no state reported")
+    else:
+        ov, demo = state["overlay"], state["demo"]
+        if not ov.get("open"):
+            problems.append("overlay not open")
+        if demo.get("counter", 0) < 1:
+            problems.append("counter %s" % demo.get("counter"))
+        if demo.get("name") != "Hi 26":
+            problems.append("text field %r" % demo.get("name"))
+    results[idx] = (v, problems)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--versions", default=",".join(VERSIONS))
+    ap.add_argument("--fleet-py", default=os.environ.get("FLEET_PY", os.path.expanduser("~/code/mc-inspector-fleet/scripts/fleet.py")))
+    ap.add_argument("--worlds", default=os.path.expanduser("~/fleet-worlds"), help="<dir>/<version>/<world>")
+    ap.add_argument("--world-name", default="New World")
+    ap.add_argument("--options", help="options.txt to seed the clients with (default: light settings for many clients)")
+    ap.add_argument("--dir", default=os.path.expanduser("~/fleet/smoke"), help="fleet dir")
+    ap.add_argument("--out", default=os.path.join(ROOT, "build", "smoke"), help="screenshots")
+    ap.add_argument("--skip-build", action="store_true")
+    ap.add_argument("--keep", action="store_true", help="leave the clients running")
+    ap.add_argument("--timeout", type=float, default=300, help="seconds for every client to reach the world")
+    a = ap.parse_args()
+    versions = [v for v in a.versions.split(",") if v]
+    os.makedirs(a.out, exist_ok=True)
+    os.makedirs(a.dir, exist_ok=True)
+    if not a.options:
+        a.options = os.path.join(a.dir, "smoke-options.txt")
+        with open(a.options, "w") as f:
+            f.write("renderDistance:6\nsimulationDistance:5\nenableVsync:false\nmaxFps:60\nnarrator:0\n"
+                    "realmsNotifications:false\nmenuBackgroundBlurriness:0\n")
+    t = {"start": time.time()}
+
+    if not a.skip_build:
+        if sh(fleet(a, "prepare", "--project", FABRIC, *[":" + v for v in versions])) != 0:
+            sys.exit("build failed")
+    t["built"] = time.time()
+
+    if os.path.exists(os.path.join(a.dir, "fleet.json")):
+        subprocess.call(fleet(a, "stop"), stdout=subprocess.DEVNULL)
+        time.sleep(2)
+        os.remove(os.path.join(a.dir, "fleet.json"))
+    for v in versions:
+        cmd = fleet(a, "launch", "--append", "--count", "1", "--stagger", "0.5",
+                    "--loom", os.path.join(FABRIC, "versions", v),
+                    "--world", os.path.join(a.worlds, v, a.world_name),
+                    "--vm=-Dpanellib.gpui.driver={dir}/driver.txt")
+        cmd += ["--options", a.options]
+        if sh(cmd) != 0:
+            sys.exit("launch failed for " + v)
+    with open(os.path.join(a.dir, "fleet.json")) as f:
+        insts = json.load(f)["instances"]
+    for inst in insts:
+        open(os.path.join(inst["dir"], "driver.txt"), "w").close()
+
+    # In the world: the integrated server logs the player joining.
+    deadline = time.time() + a.timeout
+    joined = {}
+    dead = set()
+    while time.time() < deadline and len(joined) + len(dead) < len(insts):
+        for inst in insts:
+            if inst["index"] in joined or inst["index"] in dead:
+                continue
+            try:
+                os.kill(inst["pid"], 0)
+            except OSError:
+                dead.add(inst["index"])
+                continue
+            try:
+                with open(log_of(a, inst["index"]), errors="replace") as f:
+                    if " joined the game" in f.read():
+                        joined[inst["index"]] = time.time() - t["built"]
+            except OSError:
+                pass
+        time.sleep(1)
+    t["joined"] = time.time()
+    time.sleep(3)   # first frames in the world
+
+    results = {}
+    threads = [threading.Thread(target=drive, args=(a, i, a.out, results)) for i in insts if i["index"] in joined]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    t["tested"] = time.time()
+
+    ok = True
+    print("\n%-8s %-6s %s" % ("version", "boot", "result"))
+    for inst in insts:
+        idx, v = inst["index"], inst["version"]
+        if idx not in joined:
+            ok = False
+            print("%-8s %-6s FAIL  never reached the world (see %s)" % (v, "-", log_of(a, idx)))
+            continue
+        problems = results.get(idx, (v, ["no result"]))[1]
+        ok &= not problems
+        print("%-8s %-6s %s" % (v, "%.0fs" % joined[idx], "PASS" if not problems else "FAIL  " + "; ".join(problems)))
+    print("\nbuild %.0fs, start to all in world %.0fs, test %.0fs; screenshots in %s" % (
+        t["built"] - t["start"], t["joined"] - t["built"], t["tested"] - t["joined"], a.out))
+    if not a.keep:
+        subprocess.call(fleet(a, "stop"), stdout=subprocess.DEVNULL)
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

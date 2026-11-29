@@ -17,6 +17,9 @@ gpui = { path = "vendor/gpui" }
 # gpui-component with the dock drag payload made public and two dock helpers (see vendor/gpui-component/src/dock/mod.rs
 # "embedding additions"). Apache-2.0, see vendor/gpui-component/LICENSE-APACHE.
 gpui-component = { path = "vendor/gpui-component" }
+# xattr 0.2.3 (pulled in by gpui's http client through zed-async-tar) reads libc::ENOATTR, which current libc no longer
+# defines for Linux. One-line fix in vendor/xattr/src/sys/mod.rs. MIT/Apache-2.0, see vendor/xattr/LICENSE-*.
+xattr = { path = "vendor/xattr" }
 
 [profile.dev]
 opt-level = 1
