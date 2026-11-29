@@ -10,6 +10,11 @@ the overlay and demo state each client reports and saves screenshots. Versions w
   scripts/smoke.py --versions 26.1,26.3     # some
   scripts/smoke.py --skip-build --keep      # reuse the last build, leave the clients running
 
+Another mod that bundles panel-lib-gpui runs through the same harness with its own project, steps and checks:
+
+  scripts/smoke.py --project ~/code/mymod --module :fabric: --versions-dir ~/code/mymod/fabric/versions \
+      --steps mymod-steps.txt --expect-panel mymod:browse
+
 Needs: MC-Inspector's scripts/fleet.py (--fleet-py or $FLEET_PY) and a world per version saved by that version
 (--worlds <dir>/<version>/<world>), so no upgrade/downgrade prompt appears. Exit code 0 when every version passes.
 """
@@ -38,6 +43,18 @@ STEPS = [
 ]
 
 
+def read_steps(path):
+    """One driver command per line; a bare number is a pause in ms; blank lines and # comments are skipped."""
+    steps = []
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            steps.append(int(line) if line.isdigit() else line)
+    return steps
+
+
 def sh(cmd, **kw):
     print("+ " + " ".join(cmd), flush=True)
     return subprocess.call(cmd, **kw)
@@ -64,7 +81,7 @@ def drive(a, inst, out, results):
     v, idx = inst["label"], inst["index"]
     drv = os.path.join(inst["dir"], "driver.txt")
     with open(drv, "a") as f:
-        for s in STEPS:
+        for s in a.steps:
             if isinstance(s, int):
                 time.sleep(s / 1000)
                 continue
@@ -89,18 +106,27 @@ def drive(a, inst, out, results):
         ov, demo = state["overlay"], state["demo"]
         if not ov.get("open"):
             problems.append("overlay not open")
-        if demo.get("counter", 0) < 1:
-            problems.append("counter %s" % demo.get("counter"))
-        if demo.get("name") != "Hi 26":
-            problems.append("text field %r" % demo.get("name"))
-        if not (ov.get("viewport") or {}).get("active"):
-            problems.append("game not shrunk into the dock (viewport %s)" % ov.get("viewport"))
+        for pid in a.expect_panel:
+            if not (ov.get("panels") or {}).get(pid):
+                problems.append("panel %s not open" % pid)
+        if a.demo_checks:
+            if demo.get("counter", 0) < 1:
+                problems.append("counter %s" % demo.get("counter"))
+            if demo.get("name") != "Hi 26":
+                problems.append("text field %r" % demo.get("name"))
+            if not (ov.get("viewport") or {}).get("active"):
+                problems.append("game not shrunk into the dock (viewport %s)" % ov.get("viewport"))
     results[idx] = (v, problems)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--versions", default=",".join(VERSIONS))
+    ap.add_argument("--project", default=FABRIC, help="Gradle build to prepare (default: this repo's fabric build)")
+    ap.add_argument("--module", default=":", help="task path prefix of the per-version projects, e.g. :fabric:")
+    ap.add_argument("--versions-dir", default=os.path.join(FABRIC, "versions"), help="the per-version project dirs")
+    ap.add_argument("--steps", help="driver steps file (default: the demo steps and checks built into this script)")
+    ap.add_argument("--expect-panel", action="append", default=[], help="panel id that must be open at the end")
     ap.add_argument("--fleet-py", default=os.environ.get("FLEET_PY", os.path.expanduser("~/code/mc-inspector-fleet/scripts/fleet.py")))
     ap.add_argument("--worlds", default=os.path.expanduser("~/fleet-worlds"), help="<dir>/<version>/<world>")
     ap.add_argument("--world-name", default="New World")
@@ -113,6 +139,8 @@ def main():
     ap.add_argument("--timeout", type=float, default=300, help="seconds for every client to reach the world")
     a = ap.parse_args()
     versions = [v for v in a.versions.split(",") if v]
+    a.demo_checks = not a.steps
+    a.steps = read_steps(a.steps) if a.steps else STEPS
     os.makedirs(a.out, exist_ok=True)
     os.makedirs(a.dir, exist_ok=True)
     if not a.options:
@@ -123,7 +151,7 @@ def main():
     t = {"start": time.time()}
 
     if not a.skip_build:
-        if sh(fleet(a, "prepare", "--project", FABRIC, *[":" + v for v in versions])) != 0:
+        if sh(fleet(a, "prepare", "--project", a.project, *[a.module + v for v in versions])) != 0:
             sys.exit("build failed")
     t["built"] = time.time()
 
@@ -137,7 +165,7 @@ def main():
         targets += [(v, True) for v in versions if tuple(int(x) for x in v.split(".")) >= (26, 3)]
     def launch(v, vulkan):
         cmd = fleet(a, "launch", "--append", "--count", "1", "--stagger", "0.5",
-                    "--loom", os.path.join(FABRIC, "versions", v),
+                    "--loom", os.path.join(a.versions_dir, v),
                     "--world", os.path.join(a.worlds, v, a.world_name),
                     "--vm=-Dpanellib.gpui.driver={dir}/driver.txt")
         cmd += ["--options", a.options]
