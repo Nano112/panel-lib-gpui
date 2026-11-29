@@ -123,5 +123,15 @@ check("Esc closes the top panel", not state()["panels"]["demo:main"])
 key("escape")
 check("Esc with no panels hides the overlay", not state()["visible"] and mc_state()["screen"] is None)
 
+# mouseGrabbed alone is not enough: MC-Inspector's soft grab sets it while leaving the OS cursor free for a few
+# seconds after injected input. The real GLFW cursor must end up locked (DISABLED) once that window passes.
+GLFW_MODE = ("var G=Packages.org.lwjgl.glfw.GLFW; "
+             "String(G.glfwGetInputMode(mc.getWindow().handle(), G.GLFW_CURSOR) == G.GLFW_CURSOR_DISABLED)")
+locked, end = False, time.time() + 12
+while time.time() < end and not locked:
+    locked = str(js(GLFW_MODE)) == "true"
+    if not locked: time.sleep(0.5)
+check("after exit the OS cursor is really locked (GLFW DISABLED)", locked and mc_state()["window"]["mouseGrabbed"])
+
 print("\n%d/%d checks passed" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)

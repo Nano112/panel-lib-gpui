@@ -61,8 +61,14 @@ object Overlay {
         if (mc.screen != null) { cursorReleased = false; gameFocus = false; return }
         val shouldRelease = active() && !gameFocus
         if (shouldRelease == cursorReleased) return
-        if (shouldRelease) mc.mouseHandler.releaseMouse() else mc.mouseHandler.grabMouse()
-        cursorReleased = shouldRelease
+        if (shouldRelease) {
+            mc.mouseHandler.releaseMouse()
+            cursorReleased = true
+        } else {
+            // grabMouse() is a no-op while the window is inactive: stay "released" so the next frame retries.
+            mc.mouseHandler.grabMouse()
+            cursorReleased = !mc.mouseHandler.isMouseGrabbed
+        }
     }
 
     /** Called at HEAD of RenderSystem.flipFrame: FBO 0 holds the finished game frame. */
