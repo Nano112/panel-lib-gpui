@@ -41,11 +41,50 @@ data class Layout(
     val sizes: Map<String, Float> = emptyMap(),
 )
 
+/**
+ * The look of one mod's panels: its accent, surfaces, text colours and corner radius. Unset fields keep the default
+ * dark theme (surfaces left unset are derived from [surface]: lighter steps on a dark surface, darker ones on a light
+ * one). Colours are "#rrggbb" or "#rrggbbaa". Each mod's panels keep their own theme next to other mods' panels.
+ */
+data class Theme(
+    val accent: String? = null,
+    /** Panel background. */
+    val surface: String? = null,
+    /** Title bars, cards, inputs. */
+    val surfaceAlt: String? = null,
+    /** Buttons, hovered rows. */
+    val surfaceRaised: String? = null,
+    val border: String? = null,
+    val text: String? = null,
+    val textDim: String? = null,
+    /** Panel corner radius in px (controls use 3/4 of it). */
+    val radius: Float? = null,
+    /** Panel background opacity, 0..1. */
+    val opacity: Float? = null,
+) {
+    companion object {
+        /** The default look. */
+        val DEFAULT = Theme()
+        /** Warm light paper. */
+        val PARCHMENT = Theme(accent = "#b4532a", surface = "#f4ecd8", text = "#3b2f20", border = "#d8c9a6", radius = 4f, opacity = 0.97f)
+        /** Green phosphor on black, square corners. */
+        val TERMINAL = Theme(accent = "#39d353", surface = "#070a08", text = "#b6f5c0", textDim = "#5f8f68", border = "#1d3a24", radius = 0f, opacity = 0.93f)
+        /** Cool blue-grey glass. */
+        val FROST = Theme(accent = "#4cc2ff", surface = "#1b2433", text = "#e8f1ff", radius = 14f, opacity = 0.82f)
+        /** Deep purple with a pink accent. */
+        val NEON = Theme(accent = "#ff4fd8", surface = "#160f24", text = "#f3e8ff", radius = 10f, opacity = 0.94f)
+        /** Light, neutral. */
+        val DAYLIGHT = Theme(accent = "#2563eb", surface = "#fbfbfd", text = "#1d1f24", radius = 8f, opacity = 0.97f)
+    }
+}
+
 enum class Dock(val wire: String) { FLOAT("float"), LEFT("left"), RIGHT("right"), BOTTOM("bottom") }
 
 interface ModHandle {
     val id: String
     val name: String
+    /** This mod's look (its panels and the tint of its toolbar menu). Settable at any time. */
+    var theme: Theme
     /** [dock]: where the panel goes the first time it opens (the user can move it; the choice is remembered). */
     /** [listed] = false keeps the panel out of the toolbar menu (opened from code only). [icon] prefixes the title. */
     fun panel(id: String, title: String, width: Float = 320f, height: Float = 420f, dock: Dock = Dock.FLOAT, listed: Boolean = true,

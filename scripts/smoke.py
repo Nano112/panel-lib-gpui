@@ -151,7 +151,10 @@ def main():
     t = {"start": time.time()}
 
     if not a.skip_build:
-        if sh(fleet(a, "prepare", "--project", a.project, *[a.module + v for v in versions])) != 0:
+        prepare = fleet(a, "prepare", "--project", a.project, *[a.module + v for v in versions])
+        # Parallel Kotlin compiles of several Stonecutter versions now and then fail on a missing reference that a
+        # second run (nothing else changed) compiles fine, so retry once before giving up.
+        if sh(prepare) != 0 and sh(prepare) != 0:
             sys.exit("build failed")
     t["built"] = time.time()
 

@@ -14,4 +14,5 @@ pub mod offscreen;
 pub mod overlay;
 pub mod protocol;
 pub mod style;
+pub mod theme_scope;
 pub mod widgets;

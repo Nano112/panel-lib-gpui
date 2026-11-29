@@ -1,9 +1,10 @@
 #!/bin/sh
-# Run scripts/smoke.py on the Linux test machine: sync this checkout there, run it, copy the screenshots back.
-#   scripts/remote-smoke.sh [host] [smoke.py args...]      (host defaults to $SMOKE_HOST or harrison-work)
+# Run scripts/smoke.py on a Linux test machine: sync this checkout there, run it, copy the screenshots back.
+#   scripts/remote-smoke.sh <ssh host> [smoke.py args...]      (or set $SMOKE_HOST and omit the host)
+# The host needs the fleet scripts from MC-Inspector (~/code/mc-inspector-fleet) and a Wayland session to put windows in.
 set -e
-host=${1:-${SMOKE_HOST:-harrison-work}}
-[ $# -gt 0 ] && shift
+if [ -n "$1" ] && [ "${1#-}" = "$1" ]; then host=$1; shift; else host=$SMOKE_HOST; fi
+[ -n "$host" ] || { echo "usage: $0 <ssh host> [smoke.py args...]  (or set SMOKE_HOST)" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
 dest=code/panel-lib-gpui
 rsync -az --delete --exclude native/target --exclude fabric/build --exclude 'fabric/versions/*/build' \

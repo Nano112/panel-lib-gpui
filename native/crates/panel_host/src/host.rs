@@ -30,6 +30,8 @@ pub struct Host {
     modifiers: Modifiers,
     last_click: Option<(Instant, Point<Pixels>, MouseButton, usize)>,
     last_tree_json: String,
+    /// The tree asks for a drawn pointer: every mouse move repaints.
+    cursor: bool,
     pub frames: u64,
     prof: Prof,
     gl_finish: Option<unsafe extern "C" fn()>,
@@ -153,6 +155,7 @@ impl Host {
             modifiers: Modifiers::default(),
             last_click: None,
             last_tree_json: String::new(),
+            cursor: false,
             frames: 0,
             prof: Prof::default(),
             gl_finish,
@@ -165,6 +168,7 @@ impl Host {
         }
         let t0 = std::time::Instant::now();
         let tree: UiTree = serde_json::from_str(json)?;
+        self.cursor = tree.cursor;
         let t1 = std::time::Instant::now();
         self.last_tree_json = json.to_string();
         let (overlay, w) = (self.overlay.clone(), self.window);
@@ -227,6 +231,12 @@ impl Host {
         self.mouse = point(px(x), px(y));
         let ev = MouseMoveEvent { position: self.mouse, pressed_button: self.pressed, modifiers: self.modifiers };
         self.dispatch(PlatformInput::MouseMove(ev));
+        if self.cursor {
+            let w = self.window;
+            self.app.update(|cx| {
+                let _ = w.update(cx, |_, window, _| window.refresh());
+            });
+        }
     }
 
     pub fn mouse_button(&mut self, b: i32, pressed: bool, mod_bits: i32) -> bool {

@@ -29,6 +29,22 @@ import javax.imageio.ImageIO
  *     open <panel id>          open a panel
  *     shot <file.png>          save the presented frame, overlay included
  *     state                    log overlay and demo state as JSON ([driver] state: {...}) for scripted checks
+ *     close <panel id>         close a panel
+ *     dock <panel id> <left|right|bottom|float>
+ *     place <panel id> <x> <y> move a floating panel (logical px)
+ *     run <command>            send a chat command as the player (no leading slash)
+ *
+ * Timed commands, for recordings; the lines after one wait until it is done:
+ *
+ *     wait <ms>                pause
+ *     glide <x> <y> <ms>       move the mouse there smoothly
+ *     tap <x> <y> <ms>         glide there, then left-click
+ *     drag <x> <y> <ms>        press at the current position, glide there, release
+ *     type <ms> <text>         type text, one character every <ms>
+ *
+ *     record <file> [fps]      start writing presented frames to <file> as raw RGB, bottom row first (OpenGL);
+ *                              logs the size to give ffmpeg (-f rawvideo -pix_fmt rgb24 -s WxH -r fps -vf vflip)
+ *     record stop
  *
  * Input goes through Minecraft's own KeyboardHandler and MouseHandler methods, so the input mixins and the per-version
  * translation (SDL scancodes and buttons on 26.3) run exactly as for real input. Results go to the log as [driver].
@@ -38,25 +54,101 @@ internal object DevDriver {
     private var offset = 0L
     private var pendingShot: String? = null
     private val mc get() = Minecraft.getInstance()
+    private val queue = ArrayDeque<String>()
+    private var mouseX = 0.0
+    private var mouseY = 0.0
+
+    /** Frame recorder: fixed frame rate, frames repeated when the game was slower, written on a background thread. */
+    private class Recorder(val file: File, val fps: Int) {
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "panel-lib-gpui recorder").apply { isDaemon = true } }
+        val out = java.io.BufferedOutputStream(java.io.FileOutputStream(file), 1 shl 22)
+        var start = 0L
+        var written = 0L
+        var w = 0
+        var h = 0
+        var buf: ByteBuffer? = null
+    }
+    private var rec: Recorder? = null
+
+    /** Present time, every frame (overlay open or not): append the default framebuffer while recording. */
+    fun recordFrame() {
+        val r = rec ?: return
+        if (!Compat.isOpenGl()) return
+        val (w, h) = Compat.framebufferSize()
+        if (w <= 0 || h <= 0) return
+        val now = System.nanoTime()
+        if (r.w == 0) { r.w = w; r.h = h; r.start = now; PanelLibGpui.LOG.info("[driver] recording {}x{} at {} fps to {}", w, h, r.fps, r.file) }
+        if (w != r.w || h != r.h) return
+        val due = (now - r.start) * r.fps / 1_000_000_000L + 1
+        if (due <= r.written) return
+        val n = w * h * 3
+        val buf = r.buf?.takeIf { it.capacity() >= n } ?: ByteBuffer.allocateDirect(n).also { r.buf = it }
+        buf.clear()
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, 0)
+        GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1)
+        GL11.glReadPixels(0, 0, w, h, GL11.GL_RGB, GL11.GL_UNSIGNED_BYTE, buf)
+        val bytes = ByteArray(n).also { buf.get(it, 0, n) }
+        val copies = (due - r.written).toInt().coerceAtMost(r.fps)
+        r.written = due
+        r.pool.execute { repeat(copies) { r.out.write(bytes) } }
+    }
+
+    private fun stopRecording() {
+        val r = rec ?: return
+        rec = null
+        r.pool.execute { r.out.close() }
+        r.pool.shutdown()
+        r.pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS)
+        PanelLibGpui.LOG.info("[driver] recorded {} frames {}x{} at {} fps to {}", r.written, r.w, r.h, r.fps, r.file)
+    }
+
+    /** A command that runs over several frames; [step] returns true when finished. */
+    private class Timed(val start: Long, val step: (Long) -> Boolean)
+    private var timed: Timed? = null
 
     /** Start of Overlay.render: run new commands. */
     fun poll() {
         val f = file ?: return
-        if (!f.exists() || f.length() <= offset) return
-        val text = RandomAccessFile(f, "r").use { raf ->
-            raf.seek(offset)
-            ByteArray((raf.length() - offset).toInt()).also { raf.readFully(it) }
+        if (f.exists() && f.length() > offset) {
+            val text = RandomAccessFile(f, "r").use { raf ->
+                raf.seek(offset)
+                ByteArray((raf.length() - offset).toInt()).also { raf.readFully(it) }
+            }
+            val end = text.lastIndexOf('\n'.code.toByte())
+            if (end >= 0) {
+                offset += end + 1
+                String(text, 0, end + 1).lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.forEach(queue::addLast)
+            }
         }
-        val end = text.lastIndexOf('\n'.code.toByte())
-        if (end < 0) return
-        offset += end + 1
-        String(text, 0, end + 1).lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { line ->
+        while (true) {
+            val t = timed
+            if (t != null) {
+                val done = try { t.step(System.currentTimeMillis() - t.start) } catch (e: Throwable) {
+                    PanelLibGpui.LOG.error("[driver] timed command failed", e); true
+                }
+                if (!done) return
+                timed = null
+            }
+            val line = queue.removeFirstOrNull() ?: return
             try {
                 run(line)
                 PanelLibGpui.LOG.info("[driver] ok: {}", line)
-            } catch (t: Throwable) {
-                PanelLibGpui.LOG.error("[driver] failed: {}", line, t)
+            } catch (e: Throwable) {
+                PanelLibGpui.LOG.error("[driver] failed: {}", line, e)
             }
+        }
+    }
+
+    private fun ease(t: Double) = if (t < 0.5) 2 * t * t else 1 - (-2 * t + 2).let { it * it } / 2
+
+    /** Smooth mouse move to (x, y) over [ms]; then [after]. */
+    private fun glide(x: Double, y: Double, ms: Long, after: () -> Unit = {}) {
+        val (x0, y0) = mouseX to mouseY
+        timed = Timed(System.currentTimeMillis()) { el ->
+            val t = if (ms <= 0) 1.0 else (el.toDouble() / ms).coerceIn(0.0, 1.0)
+            val e = ease(t)
+            move(x0 + (x - x0) * e, y0 + (y - y0) * e)
+            if (t >= 1.0) { after(); true } else false
         }
     }
 
@@ -99,6 +191,40 @@ internal object DevDriver {
             "screen" -> describeScreen()
             "button" -> clickButton(arg.trim())
             "state" -> PanelLibGpui.LOG.info("[driver] state: {}", stateJson())
+            "close" -> (PanelLibGpui.api().panel(arg.trim()) ?: error("no panel")).close()
+            "dock" -> {
+                val (id, to) = arg.trim().split(Regex("\\s+"))
+                (PanelLibGpui.api().panel(id) ?: error("no panel")).dock(dev.harrison.panellibgpui.api.Dock.valueOf(to.uppercase()))
+            }
+            "record" -> {
+                val p = arg.trim().split(Regex("\\s+"))
+                stopRecording()
+                if (p[0] != "stop") rec = Recorder(File(p[0]), p.getOrNull(1)?.toInt() ?: 20)
+            }
+            "run" -> mc.player?.connection?.sendCommand(arg.trim().removePrefix("/")) ?: error("no player")
+            "place" -> {
+                val p = arg.trim().split(Regex("\\s+"))
+                Registry.queueCommand(Json.write(mapOf("op" to "import", "positions" to mapOf(p[0] to listOf(p[1].toFloat(), p[2].toFloat())))))
+            }
+            "wait" -> { val ms = arg.trim().toLong(); timed = Timed(System.currentTimeMillis()) { it >= ms } }
+            "glide", "tap", "drag" -> {
+                val p = arg.trim().split(Regex("\\s+"))
+                val (x, y, ms) = Triple(p[0].toDouble(), p[1].toDouble(), p.getOrNull(2)?.toLong() ?: 400L)
+                when (cmd) {
+                    "glide" -> glide(x, y, ms)
+                    "tap" -> glide(x, y, ms) { button(0, Compat.PRESS); button(0, Compat.RELEASE) }
+                    else -> { button(0, Compat.PRESS); glide(x, y, ms) { button(0, Compat.RELEASE) } }
+                }
+            }
+            "type" -> {
+                val ms = arg.substringBefore(' ').toLong()
+                val cps = arg.substringAfter(' ', "").codePoints().toArray()
+                var typed = 0
+                timed = Timed(System.currentTimeMillis()) { el ->
+                    while (typed < cps.size && (typed + 1) * ms <= el) char(cps[typed++])
+                    typed >= cps.size
+                }
+            }
             else -> error("unknown command")
         }
     }
@@ -164,6 +290,8 @@ internal object DevDriver {
     }
 
     private fun move(x: Double, y: Double) {
+        mouseX = x
+        mouseY = y
         //? if >=26.3 {
         /*method(MouseHandler::class.java, "onMove", J, D, D, D, D).invoke(mc.mouseHandler, Compat.windowHandle(), x, y, 0.0, 0.0)
         *///?} else {

@@ -88,20 +88,33 @@ impl Render for DockPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let spec = self.model.read(cx).tree.panels.iter().find(|p| p.id == self.id).cloned();
         let accent = self.model.read(cx).tree.accent.as_deref().and_then(parse_hex).unwrap_or(c(0x5b8def));
-        let body = spec
-            .map(|p| {
-                let ctx = Ctx { model: self.model.clone(), panel: p.id.clone(), accent };
-                render_nodes(&p.body, &ctx, window, cx)
-            })
-            .unwrap_or_default();
-        div()
-            .id(SharedString::from(format!("dock-body:{}", self.id)))
-            .size_full()
-            .bg(surface())
-            .text_color(text())
-            .text_size(px(13.))
-            .overflow_y_scroll()
-            .child(div().p(px(10.)).flex().flex_col().gap(px(8.)).children(body))
+        let pal = spec.as_ref().and_then(|p| p.theme.as_ref()).map(|t| crate::style::Palette::from_spec(t, accent));
+        let build = |window: &mut Window, cx: &mut Context<Self>| {
+            let accent = pal.map_or(accent, |p| p.accent);
+            let body = spec
+                .as_ref()
+                .map(|p| {
+                    let ctx = Ctx { model: self.model.clone(), panel: p.id.clone(), accent };
+                    render_nodes(&p.body, &ctx, window, cx)
+                })
+                .unwrap_or_default();
+            div()
+                .id(SharedString::from(format!("dock-body:{}", self.id)))
+                .size_full()
+                .bg(surface())
+                .text_color(text())
+                .text_size(px(13.))
+                .overflow_y_scroll()
+                .child(div().p(px(10.)).flex().flex_col().gap(px(8.)).children(body))
+                .into_any_element()
+        };
+        match pal {
+            Some(p) => {
+                let el = crate::style::scoped(p, || build(window, cx));
+                crate::theme_scope::ThemeScope::new(el, &p, cx).into_any_element()
+            }
+            None => build(window, cx),
+        }
     }
 }
 

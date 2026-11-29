@@ -111,10 +111,11 @@ pub fn line_chart(series: &[Series], h: f32, min: Option<f32>, max: Option<f32>,
     let (lo, hi) = auto_range(data.iter().flat_map(|d| d.0.iter().copied()), min, max);
     let u = unit.clone().unwrap_or_default();
     let painted = data.clone();
+    // Colours are read now: paint runs outside the panel's palette scope.
+    let grid = border().opacity(0.7);
     let chart = canvas(
         |_, _, _| {},
         move |b, _, window, _| {
-            let grid = border().opacity(0.7);
             for k in 0..=4 {
                 hline(window, b, b.origin.y + b.size.height * (k as f32 / 4.), grid);
             }
@@ -226,6 +227,7 @@ pub fn gauge(value: f32, min: f32, max: f32, label_text: &Option<String>, text: 
     let (start, sweep) = (0.75 * PI, 1.5 * PI);
     let thickness = (sz * 0.09).max(5.);
     let center_text = text.clone().unwrap_or_else(|| fmt_num(value));
+    let track = surface3();
     div()
         .relative()
         .size(px(sz))
@@ -236,7 +238,7 @@ pub fn gauge(value: f32, min: f32, max: f32, label_text: &Option<String>, text: 
                 move |b, _, window, _| {
                     let c = b.center();
                     let r = f32::from(b.size.width.min(b.size.height)) / 2. - thickness;
-                    stroke_polyline(window, &arc_points(c, r, start, start + sweep), thickness, surface3());
+                    stroke_polyline(window, &arc_points(c, r, start, start + sweep), thickness, track);
                     if t > 0.001 {
                         stroke_polyline(window, &arc_points(c, r, start, start + sweep * t), thickness, color);
                     }
@@ -264,6 +266,7 @@ pub fn donut(slices: &[Bar], sz: f32, center: &Option<String>, legend: bool, acc
     let segs: Vec<(f32, Hsla)> = slices.iter().enumerate().map(|(i, s)| (s.value.max(0.), color_or(&s.color, palette(i, accent)))).collect();
     let thickness = (sz * 0.14).max(6.);
     let painted = segs.clone();
+    let track = surface3();
     let ring = div()
         .relative()
         .size(px(sz))
@@ -275,7 +278,7 @@ pub fn donut(slices: &[Bar], sz: f32, center: &Option<String>, legend: bool, acc
                     let c = b.center();
                     let r = f32::from(b.size.width.min(b.size.height)) / 2. - thickness / 2. - 1.;
                     if total <= 0. {
-                        stroke_polyline(window, &arc_points(c, r, 0., 2. * PI), thickness, surface3());
+                        stroke_polyline(window, &arc_points(c, r, 0., 2. * PI), thickness, track);
                         return;
                     }
                     let gap = if painted.iter().filter(|s| s.0 > 0.).count() > 1 { 0.025 } else { 0. };

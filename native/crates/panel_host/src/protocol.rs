@@ -12,12 +12,34 @@ pub struct UiTree {
     pub modal: Option<ModalSpec>,
     pub accent: Option<String>,
     pub status: Option<String>,
+    /// Draw a pointer at the mouse position (recordings: synthetic input does not move the OS cursor).
+    pub cursor: bool,
+    /// Mouse and keys go to the game (a click on the world passes through and never reaches gpui).
+    pub game_focus: bool,
+}
+
+/// A mod's look for its panels. Unset fields keep the defaults (see style::Palette::from_spec).
+#[derive(Deserialize, Clone, PartialEq, Default, Debug)]
+#[serde(default)]
+pub struct ThemeSpec {
+    pub accent: Option<String>,
+    pub surface: Option<String>,
+    pub surface_alt: Option<String>,
+    pub surface_raised: Option<String>,
+    pub border: Option<String>,
+    pub text: Option<String>,
+    pub text_dim: Option<String>,
+    pub radius: Option<f32>,
+    pub opacity: Option<f32>,
 }
 
 #[derive(Deserialize, Clone, PartialEq, Debug)]
 pub struct MenuSpec {
     pub id: String,
     pub title: String,
+    /// The mod's accent: tints the menu title.
+    #[serde(default)]
+    pub accent: Option<String>,
     #[serde(default)]
     pub items: Vec<MenuItemSpec>,
 }
@@ -56,6 +78,9 @@ pub struct PanelSpec {
     pub dock: Option<String>,
     #[serde(default)]
     pub body: Vec<Node>,
+    /// The owning mod's theme; None = the default look with the global accent.
+    #[serde(default)]
+    pub theme: Option<ThemeSpec>,
 }
 
 fn default_w() -> f32 {

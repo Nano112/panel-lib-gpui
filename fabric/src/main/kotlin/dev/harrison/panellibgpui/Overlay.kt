@@ -83,6 +83,8 @@ object Overlay {
             if (!isVisible()) {
                 if (wasVisible) { setCursor(0); wasVisible = false; InputRouter.releaseAll() }
                 Viewport.update(false, 1f)
+                Compat.framebufferSize().let { (fw, fh) -> if (Compat.isOpenGl()) DevDriver.afterFrame(fw, fh) }
+                DevDriver.recordFrame()
                 return
             }
             wasVisible = true
@@ -113,6 +115,7 @@ object Overlay {
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
             val ok = Native.frame(w.toFloat(), h.toFloat(), scale)
             DevDriver.afterFrame(fw, Compat.framebufferSize().second)
+            DevDriver.recordFrame()
             DevReload.afterFrame()
             Viewport.update(ok, scale)
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead)

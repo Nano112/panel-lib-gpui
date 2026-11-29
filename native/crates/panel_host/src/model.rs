@@ -130,6 +130,9 @@ impl UiModel {
             SliderEvent::Change(v) => this.emit(UiEvent::new("change", id.clone()).with(v.start() as f64)),
         });
         self.sliders.insert(full.to_string(), SliderSlot { state: state.clone(), range, last_tree_value: value, _sub: sub });
+        // The thumb is placed from the bounds of the previous paint: draw once more so a new slider's thumb is right
+        // even when nothing else changes.
+        window.on_next_frame(|window, _| window.refresh());
         state
     }
 

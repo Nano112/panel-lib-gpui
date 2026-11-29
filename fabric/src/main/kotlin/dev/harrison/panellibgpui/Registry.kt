@@ -30,13 +30,14 @@ internal object Registry : PanelLibGpuiApi {
     class MenuItem(val label: String, val visible: () -> Boolean, val enabled: () -> Boolean, val action: () -> Unit, val separator: Boolean = false)
 
     class ModImpl(override val id: String, override val name: String, val icon: String? = null) : ModHandle {
+        @Volatile override var theme: Theme = Theme.DEFAULT
         val panelIds = ArrayList<String>()
         val items = ArrayList<MenuItem>()
         val hooks = ArrayList<Pair<() -> Boolean, () -> Unit>>()
 
         override fun panel(id: String, title: String, width: Float, height: Float, dock: Dock, listed: Boolean, icon: String?,
                            content: Ui.() -> Unit): PanelHandle {
-            val p = PanelImpl(this.id + ":" + id, title, width, height, dock, content, icon)
+            val p = PanelImpl(this.id + ":" + id, title, width, height, dock, content, icon, this)
             panels[p.id] = p
             if (listed) panelIds += p.id
             return p
@@ -50,7 +51,7 @@ internal object Registry : PanelLibGpuiApi {
     }
 
     class PanelImpl(override val id: String, @Volatile override var title: String, val w: Float, val h: Float, val dock: Dock,
-                    val content: Ui.() -> Unit, val icon: String? = null) : PanelHandle {
+                    val content: Ui.() -> Unit, val icon: String? = null, val mod: ModImpl? = null) : PanelHandle {
         val shownTitle get() = if (icon != null) "$icon  $title" else title
         @Volatile override var isOpen = false
             private set
@@ -120,7 +121,8 @@ internal object Registry : PanelLibGpuiApi {
                 items += mapOf("id" to id, "label" to it.label, "enabled" to runCatching(it.enabled).getOrDefault(true))
                 next["menu:$id"] = { _ -> it.action() }
             }
-            mapOf("id" to m.id, "title" to (if (m.icon != null) "${m.icon}  ${m.name}" else m.name), "items" to items)
+            mapOf("id" to m.id, "title" to (if (m.icon != null) "${m.icon}  ${m.name}" else m.name), "items" to items,
+                "accent" to m.theme.accent)
         }
         val panelNodes = panels.values.filter { it.isOpen }.map { p ->
             val ui = Ui(p.id, ArrayList(), next)
@@ -128,11 +130,14 @@ internal object Registry : PanelLibGpuiApi {
                 ui.nodes.clear(); ui.text("This panel threw: $t")
                 PanelLibGpui.LOG.error("panel {} threw", p.id, t)
             }
-            mapOf("id" to p.id, "title" to p.shownTitle, "w" to p.w, "h" to p.h, "dock" to p.dock.wire, "body" to ui.nodes)
+            mapOf("id" to p.id, "title" to p.shownTitle, "w" to p.w, "h" to p.h, "dock" to p.dock.wire, "body" to ui.nodes,
+                "theme" to p.mod?.theme?.takeIf { it != Theme.DEFAULT }?.let(::themeJson))
         }
         val m = modal
         val tree = mapOf(
             "accent" to accentHex,
+            "cursor" to showCursor,
+            "game_focus" to gameFocus,
             "status" to (status ?: if (gameFocus) "Game focus · Esc returns to the UI" else "J toggles overlay · click the game to play · Esc goes back"),
             "menus" to menus,
             "panels" to panelNodes,
@@ -141,6 +146,13 @@ internal object Registry : PanelLibGpuiApi {
         handlers = next
         return Json.write(tree)
     }
+
+    /** -Dpanellib.gpui.cursor=true draws a pointer at the mouse (for recordings driven by synthetic input). */
+    private val showCursor = System.getProperty("panellib.gpui.cursor").toBoolean()
+
+    private fun themeJson(t: Theme) = mapOf("accent" to t.accent, "surface" to t.surface, "surface_alt" to t.surfaceAlt,
+        "surface_raised" to t.surfaceRaised, "border" to t.border, "text" to t.text, "text_dim" to t.textDim, "radius" to t.radius,
+        "opacity" to t.opacity)
 
     fun dispatch(json: String) {
         val arr = runCatching { JsonParser.parseString(json).asJsonArray }.getOrNull() ?: return

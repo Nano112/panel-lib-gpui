@@ -242,7 +242,8 @@ impl Overlay {
 
     /// Move a panel to \`place\`. Docking into an existing side dock joins its first tab group.
     pub fn place(&mut self, id: &str, place: Place, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.placement.get(id).is_some_and(|p| *p != Place::Float) {
+        let was_docked = self.placement.get(id).is_some_and(|p| *p != Place::Float);
+        if was_docked {
             self.detach(id, window, cx);
             self.cleanup_docks(window, cx);
         }
@@ -250,6 +251,14 @@ impl Overlay {
             None => {
                 if let Some(at) = at {
                     self.positions.insert(id.to_string(), at - point(px(100.), px(14.)));
+                } else if let (true, Some(pos)) = (was_docked, self.positions.get(id).copied()) {
+                    // Back from a dock: its stored position is where it was dropped to dock (at the screen edge),
+                    // so bring the whole panel on screen.
+                    let w = self.model.read(cx).tree.panels.iter().find(|p| p.id == id).map_or(320., |p| p.w);
+                    let vp = window.viewport_size();
+                    let x = f32::from(pos.x).clamp(8., (f32::from(vp.width) - w - 8.).max(8.));
+                    let y = f32::from(pos.y).clamp(TOOLBAR_H + 8., (f32::from(vp.height) - 120.).max(TOOLBAR_H + 8.));
+                    self.positions.insert(id.to_string(), point(px(x), px(y)));
                 } else if !self.positions.contains_key(id) {
                     let n = self.spawned as f32;
                     self.spawned += 1;
@@ -429,7 +438,15 @@ impl Overlay {
         }
     }
 
+    /// A floating panel in its mod's theme (palette for our widgets, ThemeScope for gpui-component's).
     fn render_panel(&mut self, p: &PanelSpec, accent: Hsla, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(spec) = p.theme.as_ref() else { return self.render_panel_inner(p, accent, window, cx) };
+        let pal = crate::style::Palette::from_spec(spec, accent);
+        let el = crate::style::scoped(pal, || self.render_panel_inner(p, pal.accent, window, cx));
+        crate::theme_scope::ThemeScope::new(el, &pal, cx).into_any_element()
+    }
+
+    fn render_panel_inner(&mut self, p: &PanelSpec, accent: Hsla, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let pos = self.positions.get(&p.id).copied().unwrap_or(point(px(64.), px(64.)));
         let id = p.id.clone();
         let ctx = Ctx { model: self.model.clone(), panel: id.clone(), accent };
@@ -444,9 +461,10 @@ impl Overlay {
             .w(px(p.w))
             .occlude()
             .bg(surface())
+            .text_color(text())
             .border_1()
             .border_color(if dragging { accent } else { border() })
-            .rounded(px(8.))
+            .rounded(px(crate::style::radius()))
             .shadow_lg()
             .flex()
             .flex_col()
@@ -565,6 +583,12 @@ impl Overlay {
             .flex()
             .flex_col()
             .children(items)
+            // Close on a click anywhere else; clicks on the toolbar are left to the menu buttons (toggle / switch).
+            .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                if e.position.y > px(TOOLBAR_H) && this.open_menu.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .into_any_element()
     }
 
@@ -587,6 +611,7 @@ impl Overlay {
                             this.open_menu = if this.open_menu.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
                             cx.notify();
                         }))
+                        .when_some(m.accent.as_deref().and_then(parse_hex), |d, a| d.text_color(a))
                         .child(crate::widgets::rich(&m.title)),
                 )
                 .when(open, |d| d.child(deferred(self.render_menu(m, cx)).with_priority(4)))
@@ -726,7 +751,8 @@ impl Render for Overlay {
             }
         }
         if let Some(m) = &self.open_menu {
-            if !tree.menus.iter().any(|x| &x.id == m) {
+            // A click on the world gives the game focus without gpui seeing it: treat it as a click outside the menu.
+            if tree.game_focus || !tree.menus.iter().any(|x| &x.id == m) {
                 self.open_menu = None;
             }
         }
@@ -751,6 +777,7 @@ impl Render for Overlay {
             .children(floating)
             .children(guide)
             .children(modal)
+            .when(tree.cursor, |d| d.child(render_cursor(window.mouse_position())))
             // Window-level drag tracking for floating panels: no hitbox, so it never blocks pass-through.
             .child(
                 canvas(
@@ -789,4 +816,27 @@ impl Render for Overlay {
                 .size_full(),
             )
     }
+}
+
+/// A drawn pointer for recordings (Font Awesome arrow, outlined by a dark copy underneath).
+fn render_cursor(at: gpui::Point<Pixels>) -> AnyElement {
+    let glyph = |col: Hsla, dx: f32, dy: f32| {
+        div()
+            .absolute()
+            .left(px(dx))
+            .top(px(dy))
+            .font_family(crate::widgets::ICON_FONT)
+            .font_weight(FontWeight::BLACK)
+            .text_size(px(20.))
+            .text_color(col)
+            .child("\u{f245}")
+    };
+    div()
+        .absolute()
+        .left(at.x - px(3.))
+        .top(at.y - px(2.))
+        .child(glyph(hsla(0., 0., 0., 0.85), 1.5, 1.5))
+        .child(glyph(hsla(0., 0., 0., 0.85), -1., -1.))
+        .child(glyph(hsla(0., 0., 1., 1.), 0., 0.))
+        .into_any_element()
 }

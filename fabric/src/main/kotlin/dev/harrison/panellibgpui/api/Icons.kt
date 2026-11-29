@@ -17,5 +17,8 @@ object Icons {
     const val PLAY = "\uf04b"; const val PAUSE = "\uf04c"; const val STOP = "\uf04d"; const val CIRCLE = "\uf111"
     const val PLUG = "\uf1e6"; const val NETWORK = "\uf6ff"; const val BUG = "\uf188"; const val TERMINAL = "\uf120"
     const val ROBOT = "\uf544"; const val WINDOW = "\uf2d0"; const val GRIP = "\uf58e"; const val ELLIPSIS = "\uf141"
+    const val COMPASS = "\uf14e"; const val LOCATION = "\uf3c5"; const val HAMMER = "\uf6e3"; const val SCROLL = "\uf70e"
+    const val BOOK = "\uf02d"; const val PALETTE = "\uf53f"; const val FLAG = "\uf024"; const val STAR = "\uf005"
+    const val GEM = "\uf3a5"; const val MOUNTAIN = "\uf6fc"; const val FIRE = "\uf06d"; const val SHIELD = "\uf132"
     const val ARROW_UP = "\uf062"; const val ARROW_DOWN = "\uf063"; const val ARROW_RIGHT = "\uf061"; const val ARROW_LEFT = "\uf060"
 }
