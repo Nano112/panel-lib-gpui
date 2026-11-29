@@ -1,12 +1,15 @@
 import org.gradle.internal.os.OperatingSystem
 
+// Per-version build script: applied to versions/<mc>/ for every Minecraft version in settings.gradle.kts.
 plugins {
-    id("fabric-loom") version "1.16-SNAPSHOT"
-    id("org.jetbrains.kotlin.jvm") version "2.4.0"
+    id("fabric-loom")
+    id("org.jetbrains.kotlin.jvm")
     `maven-publish`
 }
 
-val mcVersion = property("minecraft_version") as String
+val mcVersion: String = stonecutter.current.version
+val is26x: Boolean = mcVersion.substringBefore('.').toInt() >= 26
+val javaVer: Int = if (is26x) 25 else 21
 group = "dev.harrison"
 version = property("mod_version") as String
 base { archivesName.set("panel-lib-gpui-mc$mcVersion") }
@@ -17,23 +20,26 @@ repositories {
 }
 
 dependencies {
+    // 26.x ships unobfuscated: no mappings and no remapping, so mods are plain implementation dependencies.
+    val modImpl = if (is26x) "implementation" else "modImplementation"
     minecraft("com.mojang:minecraft:$mcVersion")
-    mappings(loom.officialMojangMappings())
-    modImplementation("net.fabricmc:fabric-loader:${property("fabric_loader")}")
-    modImplementation("net.fabricmc.fabric-api:fabric-api:${property("fabric_api")}")
-    modImplementation("net.fabricmc:fabric-language-kotlin:${property("flk")}")
-    // MC-Inspector 0.1.2 + synthetic-input isolation (local build, feat/synthetic-input-isolation) (MCP host: screenshots + input injection) for autonomous in-game verification. Dev runtime only.
-    // Loom does not load jar-in-jar mods from local files in dev, so MC-Inspector's nested jars (ImGui panel-lib
-    // 0.1.5, imgui-java, rhino) are extracted into libs/nested and added directly.
-    // Optional: only when the jars are present locally (fabric/libs is not committed).
-    val inspector = file("libs/MC-Inspector-mc1.21.11-0.1.2.jar")
-    if (inspector.exists()) {
-        modLocalRuntime(files(inspector, "libs/nested/panel-lib-mc1.21.11-0.1.5.jar"))
-        localRuntime(fileTree("libs/nested") { include("imgui-*.jar", "rhino-*.jar") })
+    if (!is26x) add("mappings", loom.officialMojangMappings())
+    add(modImpl, "net.fabricmc:fabric-loader:${property("fabric_loader")}")
+    add(modImpl, "net.fabricmc.fabric-api:fabric-api:${property("deps.fabric_api")}")
+    add(modImpl, "net.fabricmc:fabric-language-kotlin:${property("flk")}")
+    // MC-Inspector (MCP host: screenshots + input injection) for in-game verification. Dev runtime only, and only when
+    // its jars are present locally in libs/<mc>/ (not committed). Loom does not load jar-in-jar mods from local files
+    // in dev, so the jars nested in MC-Inspector sit next to it in the same folder.
+    val dev = rootProject.file("libs/$mcVersion")
+    if (dev.isDirectory) {
+        val mods = fileTree(dev) { include("MC-Inspector-*.jar", "panel-lib-*.jar") }
+        val libs = fileTree(dev) { include("imgui-*.jar", "rhino-*.jar") }
+        add(if (is26x) "localRuntime" else "modLocalRuntime", mods)
+        add("localRuntime", libs)
     }
 }
 
-// ---- native host (Rust cdylib) -------------------------------------------------------------------
+// ---- native host: the cargo build lives in the root project; each version copies its output -------------------
 val nativeDir = rootProject.file("../native")
 val nativeProfile = (findProperty("native_profile") as String?) ?: "release"
 val os = OperatingSystem.current()
@@ -42,27 +48,29 @@ val osTag = when { os.isMacOsX -> "macos"; os.isWindows -> "windows"; else -> "l
 val libName = when { os.isMacOsX -> "libpanel_host.dylib"; os.isWindows -> "panel_host.dll"; else -> "libpanel_host.so" }
 val generatedNatives = layout.buildDirectory.dir("generated/natives")
 
-val cargoBuild by tasks.registering(Exec::class) {
-    group = "build"
-    description = "Builds the panel_host native library with cargo."
-    workingDir = nativeDir
-    commandLine(listOfNotNull("cargo", "build", "-p", "panel_host", "--lib", if (nativeProfile == "release") "--release" else null))
-    inputs.dir(nativeDir.resolve("crates"))
-    inputs.dir(nativeDir.resolve("vendor/gpui/src/platform/embedded"))
-    outputs.file(nativeDir.resolve("target/$nativeProfile/$libName"))
-}
-
 val copyNatives by tasks.registering(Copy::class) {
-    dependsOn(cargoBuild)
+    dependsOn(rootProject.tasks.named("cargoBuild"))
     from(nativeDir.resolve("target/$nativeProfile/$libName"))
     into(generatedNatives.map { it.dir("natives/$osTag-$arch") })
 }
 
 sourceSets.main { resources.srcDir(generatedNatives) }
+// The sources jar reads the same resource dirs: order it after copyNatives and leave the binary out.
+tasks.withType<Jar>().matching { it.name == "sourcesJar" }.configureEach {
+    dependsOn(copyNatives)
+    exclude("natives/**")
+}
+val mcCompat = property("mod.mc_compat") as String
 tasks.processResources {
     dependsOn(copyNatives)
-    inputs.property("version", project.version)
-    filesMatching("fabric.mod.json") { expand("version" to project.version) }
+    val props = mapOf(
+        "version" to project.version,
+        "minecraft_compat" to mcCompat,
+        "java_version" to javaVer.toString(),
+    )
+    inputs.properties(props)
+    filesMatching("fabric.mod.json") { expand(props) }
+    filesMatching("*.mixins.json") { expand("mixin_java" to "JAVA_$javaVer") }
 }
 
 loom {
@@ -70,23 +78,30 @@ loom {
         named("client") {
             client()
             configName = "Fabric Client ($mcVersion)"
-            runDir("run")
+            ideConfigGenerated(stonecutter.current.isActive)
+            // One run folder per version: options.txt and worlds do not survive a downgrade.
+            runDir("../../run/$mcVersion")
             // Native hot reload: load the cargo output directly and reload it when it changes (see DevReload).
             vmArg("-Dpanellib.gpui.devNative=" + nativeDir.resolve("target/$nativeProfile/$libName").absolutePath)
             vmArg("-Dpanellib.gpui.demos=true")
+            // -PquickPlayWorld=<save name> loads that world straight from launch.
+            providers.gradleProperty("quickPlayWorld").orNull?.let { programArgs("--quickPlaySingleplayer", it) }
+            // -PgpuiDriver=<file>: dev test driver commands (see DevDriver).
+            providers.gradleProperty("gpuiDriver").orNull?.let { vmArg("-Dpanellib.gpui.driver=$it") }
         }
     }
 }
 
 java {
-    sourceCompatibility = JavaVersion.VERSION_21
-    targetCompatibility = JavaVersion.VERSION_21
-    toolchain { languageVersion = JavaLanguageVersion.of(21) }
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.toVersion(javaVer)
+    targetCompatibility = JavaVersion.toVersion(javaVer)
+    toolchain { languageVersion = JavaLanguageVersion.of(javaVer) }
 }
-kotlin { jvmToolchain(21) }
+kotlin { jvmToolchain(javaVer) }
 
-// `./gradlew publishToMavenLocal` -> dev.harrison:panel-lib-gpui-mc<mc>:<version> (remapped jar with the native library for
-// the building platform). Dependent mods: modImplementation + include.
+// `./gradlew publishAllToMavenLocal` -> dev.harrison:panel-lib-gpui-mc<mc>:<version> (the mod jar with the native
+// library for the building platform). Dependent mods: modImplementation (implementation on 26.x) + include.
 publishing {
     publications {
         create<MavenPublication>("mod") {

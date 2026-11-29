@@ -9,3 +9,6 @@ build/
 .idea/
 fabric/libs/
 fabric/.kotlin/
+fabric/versions/*/build/
+fabric/versions/*/.gradle/
+fabric/src/main/generated/

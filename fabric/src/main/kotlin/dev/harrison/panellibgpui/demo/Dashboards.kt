@@ -1,5 +1,6 @@
 package dev.harrison.panellibgpui.demo
 
+import dev.harrison.panellibgpui.Compat
 import dev.harrison.panellibgpui.Registry
 import dev.harrison.panellibgpui.api.*
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
@@ -216,7 +217,7 @@ class Dashboards : PanelLibGpuiEntrypoint {
         heading(p.name.string)
         row {
             tag(mc.gameMode?.playerMode?.getName() ?: "?")
-            tag(lv.dimension().identifier().path, "success")
+            tag(Compat.keyPath(lv.dimension()), "success")
             if (p.onGround()) tag("on ground") else tag("airborne", "warning")
         }
         progress(p.health / p.maxHealth, "Health  " + f1(p.health) + " / " + f1(p.maxHealth), RED)
@@ -240,7 +241,7 @@ class Dashboards : PanelLibGpuiEntrypoint {
         gauge(yaw / 360f, label = "facing", text = dirs[((yaw + 22.5f) / 45f).toInt() % 8] + " " + yaw.roundToInt() + "°", color = BLUE, size = 100f)
         val pos = p.blockPosition()
         keyValue("Position", "%.1f  %.1f  %.1f".format(p.x, p.y, p.z))
-        keyValue("Biome", lv.getBiome(pos).unwrapKey().map { it.identifier().path.replace('_', ' ') }.orElse("?"), GREEN)
+        keyValue("Biome", lv.getBiome(pos).unwrapKey().map { Compat.keyPath(it).replace('_', ' ') }.orElse("?"), GREEN)
         keyValue("Light", "block " + lv.getBrightness(LightLayer.BLOCK, pos) + " · sky " + lv.getBrightness(LightLayer.SKY, pos))
     }
 
@@ -285,7 +286,7 @@ class Dashboards : PanelLibGpuiEntrypoint {
     private fun Ui.world() {
         val p = mc.player ?: return text("Not in a world", dim = true)
         val lv = mc.level!!
-        val t = s.pendingTime ?: (lv.dayTime % 24000).toInt()
+        val t = s.pendingTime ?: Compat.timeOfDay(lv)
         val hours = (t / 1000 + 6) % 24; val minutes = (t % 1000) * 60 / 1000
         card("Time") {
             row(justify = "between") {
@@ -317,7 +318,7 @@ class Dashboards : PanelLibGpuiEntrypoint {
             slider("gamma", "Brightness", (o.gamma().get() * 100).toFloat(), 0f, 100f, 1f, decimals = 0, suffix = "%") { o.gamma().set(it / 100.0) }
             switch("bob", "View bobbing", o.bobView().get()) { o.bobView().set(it) }
             switch("shadows", "Entity shadows", o.entityShadows().get()) { o.entityShadows().set(it) }
-            switch("hud", "Hide vanilla HUD", o.hideGui) { o.hideGui = it }
+            switch("hud", "Hide vanilla HUD", Compat.hudHidden) { Compat.hudHidden = it }
         }
     }
 
@@ -347,7 +348,7 @@ class Dashboards : PanelLibGpuiEntrypoint {
         tabs("tabs") {
             tab("Images") {
                 // Minecraft's main colour target (bottom-up framebuffer texture): a live thumbnail of the game.
-                val tex = (Minecraft.getInstance().mainRenderTarget.colorTexture as? com.mojang.blaze3d.opengl.GlTexture)?.glId() ?: 0
+                val tex = (Compat.mainTarget().colorTexture as? com.mojang.blaze3d.opengl.GlTexture)?.glId() ?: 0
                 text("${Icons.EYE}  Live game view: a GL texture from the same context, flipped", dim = true)
                 image(tex, aspect = 16f / 9f, flip = true, radius = 6f, opaque = true)
                 row {

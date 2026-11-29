@@ -2,7 +2,6 @@ package dev.harrison.panellibgpui
 
 import dev.harrison.panellibgpui.bridge.Native
 import net.minecraft.client.Minecraft
-import org.lwjgl.glfw.GLFW
 
 /**
  * Input routing, same contract as panel-lib's mixins:
@@ -26,7 +25,7 @@ object InputRouter {
     /** @return true to cancel Minecraft's handling. */
     @JvmStatic fun onButton(button: Int, action: Int, mods: Int): Boolean {
         if (!ready() || button !in capturedButtons.indices) return false
-        if (action == GLFW.GLFW_RELEASE) {
+        if (action == Compat.RELEASE) {
             if (!capturedButtons[button]) return false
             capturedButtons[button] = false
             Native.mouseButton(button, false, mods)
@@ -37,7 +36,7 @@ object InputRouter {
         val y = mc.mouseHandler.ypos().toFloat()
         Native.mouseMove(x, y)
         if (!Native.wantsMouse(x, y)) {
-            if (action == GLFW.GLFW_PRESS) Overlay.enterGameFocus()
+            if (action == Compat.PRESS) Overlay.enterGameFocus()
             return true
         }
         capturedButtons[button] = true
@@ -54,13 +53,14 @@ object InputRouter {
         return true
     }
 
+    /** @param key GLFW key code; -1 for a key GLFW has no code for (left to Minecraft). */
     @JvmStatic fun onKey(key: Int, action: Int, mods: Int): Boolean {
-        if (!ready()) return false
-        if (key == GLFW.GLFW_KEY_ESCAPE && action != GLFW.GLFW_RELEASE && Overlay.isVisible()) {
+        if (!ready() || key < 0) return false
+        if (key == Compat.KEY_ESCAPE && action != Compat.RELEASE && Overlay.isVisible()) {
             Overlay.onEscape()
             return true
         }
-        if (action == GLFW.GLFW_RELEASE) {
+        if (action == Compat.RELEASE) {
             if (!capturedKeys.remove(key)) return false
             Native.key(key, 0, mods)
             return true

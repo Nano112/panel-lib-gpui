@@ -3,7 +3,6 @@ package dev.harrison.panellibgpui
 import com.mojang.blaze3d.opengl.GlTexture
 import dev.harrison.panellibgpui.bridge.Native
 import net.minecraft.client.Minecraft
-import org.lwjgl.glfw.GLFW
 import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL30
 import kotlin.math.roundToInt
@@ -26,11 +25,7 @@ object Viewport {
 
     @JvmStatic fun active() = ow > 0
 
-    private fun realSize(): Pair<Int, Int> {
-        val w = IntArray(1); val h = IntArray(1)
-        GLFW.glfwGetFramebufferSize(mc.window.handle(), w, h)
-        return w[0] to h[0]
-    }
+    private fun realSize(): Pair<Int, Int> = Compat.framebufferSize()
 
     /** After the overlay drew: adopt the game panel's current rect for the next frame. */
     fun update(enabled: Boolean, scale: Float) {
@@ -43,13 +38,13 @@ object Viewport {
             if (nw != ow || nh != oh || win.width != nw || win.height != nh) {
                 ow = nw; oh = nh
                 win.width = nw; win.height = nh
-                mc.resizeDisplay()
+                Compat.resizeDisplay()
             }
         } else if (ow > 0) {
             ow = 0; oh = 0
             val (fw, fh) = realSize()
             win.width = fw; win.height = fh
-            mc.resizeDisplay()
+            Compat.resizeDisplay()
         }
     }
 
@@ -57,9 +52,9 @@ object Viewport {
     fun present(scale: Float) {
         val r = rect ?: return
         if (ow == 0) return
-        val tex = mc.mainRenderTarget.colorTexture as? GlTexture ?: return
+        val tex = Compat.mainTarget().colorTexture as? GlTexture ?: return
         val (_, fbH) = realSize()
-        val tw = mc.mainRenderTarget.width; val th = mc.mainRenderTarget.height
+        val tw = Compat.mainTarget().width; val th = Compat.mainTarget().height
         val x0 = (r[0] * scale).roundToInt(); val x1 = x0 + (r[2] * scale).roundToInt()
         val y1 = fbH - (r[1] * scale).roundToInt(); val y0 = y1 - (r[3] * scale).roundToInt()
 

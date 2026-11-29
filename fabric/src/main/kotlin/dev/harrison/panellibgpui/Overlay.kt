@@ -2,7 +2,6 @@ package dev.harrison.panellibgpui
 
 import dev.harrison.panellibgpui.bridge.Native
 import net.minecraft.client.Minecraft
-import org.lwjgl.glfw.GLFW
 import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL30
 
@@ -17,7 +16,6 @@ object Overlay {
     private var cursorReleased = false
     private var wasVisible = false
     private var lastCursor = -1
-    private val cursors = HashMap<Int, Long>()
     private var failedLogged = false
 
     private val mc get() = Minecraft.getInstance()
@@ -28,7 +26,7 @@ object Overlay {
     @JvmStatic fun closeOverlay() { open = false; gameFocus = false }
 
     private fun active() = open || Registry.anyPanelOpen() || Registry.modal != null || Registry.keepsOpen()
-    @JvmStatic fun isVisible() = mc.screen == null && active()
+    @JvmStatic fun isVisible() = Compat.screen() == null && active()
     @JvmStatic fun isFocused() = isVisible() && !gameFocus
 
     /**
@@ -61,7 +59,7 @@ object Overlay {
     }
 
     private fun reconcileCursor() {
-        if (mc.screen != null) { cursorReleased = false; gameFocus = false; return }
+        if (Compat.screen() != null) { cursorReleased = false; gameFocus = false; return }
         val shouldRelease = active() && !gameFocus
         if (shouldRelease == cursorReleased) return
         if (shouldRelease) {
@@ -80,6 +78,7 @@ object Overlay {
             reconcileCursor()
             if (!Native.isLoaded()) return
             DevReload.poll()
+            DevDriver.poll()
             Native.pollEvents()?.let(Registry::dispatch)
             if (!isVisible()) {
                 if (wasVisible) { setCursor(0); wasVisible = false; InputRouter.releaseAll() }
@@ -94,15 +93,15 @@ object Overlay {
             val window = mc.window
             val w = window.screenWidth.coerceAtLeast(1)
             val h = window.screenHeight.coerceAtLeast(1)
-            val fw = IntArray(1); val fh = IntArray(1)
-            GLFW.glfwGetFramebufferSize(window.handle(), fw, fh)
-            val scale = if (fw[0] > 0) fw[0].toFloat() / w else 1f
+            val fw = Compat.framebufferSize().first
+            val scale = if (fw > 0) fw.toFloat() / w else 1f
 
             val prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING)
             val prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING)
             Viewport.present(scale)
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
             val ok = Native.frame(w.toFloat(), h.toFloat(), scale)
+            DevDriver.afterFrame(fw, Compat.framebufferSize().second)
             DevReload.afterFrame()
             Viewport.update(ok, scale)
             GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead)
@@ -117,16 +116,7 @@ object Overlay {
     private fun setCursor(kind: Int) {
         if (kind == lastCursor) return
         lastCursor = kind
-        val shape = when (kind) {
-            1 -> GLFW.GLFW_IBEAM_CURSOR
-            2 -> GLFW.GLFW_HAND_CURSOR
-            3 -> GLFW.GLFW_HRESIZE_CURSOR
-            4 -> GLFW.GLFW_VRESIZE_CURSOR
-            5 -> GLFW.GLFW_CROSSHAIR_CURSOR
-            else -> 0
-        }
-        val cursor = if (shape == 0) 0L else cursors.getOrPut(shape) { GLFW.glfwCreateStandardCursor(shape) }
-        GLFW.glfwSetCursor(mc.window.handle(), cursor)
+        Compat.setCursor(kind)
     }
 
     @JvmStatic fun cursorKind() = lastCursor

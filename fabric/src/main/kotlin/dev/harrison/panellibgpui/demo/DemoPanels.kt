@@ -40,7 +40,7 @@ class DemoPanels : PanelLibGpuiEntrypoint {
             }
             textField("name", s.name, "Type here…", onSubmit = { s.submitted = it }) { s.name = it }
             if (s.submitted.isNotEmpty()) text("Submitted: " + s.submitted)
-            row { tag("gpui"); tag("fabric", "success"); tag("1.21.11", "warning") }
+            row { tag("gpui"); tag("fabric", "success"); tag(net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer("minecraft").map { it.metadata.version.friendlyString }.orElse("?"), "warning") }
             separator()
             button("second", "Toggle second panel") { second.toggle() }
         }

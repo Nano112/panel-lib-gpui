@@ -4,7 +4,16 @@ panel-lib's overlay rebuilt on [gpui](https://crates.io/crates/gpui) (Apache-2.0
 See [docs/architecture.md](docs/architecture.md) for the design, verification results and the plan.
 
 * Headless renderer/host test: `cd native && cargo run -p panel_host --bin overlay_test -- /tmp`
-* Game: `cd fabric && ./gradlew runClient` (1.21.11). Press **J** to toggle the overlay.
+* Minecraft versions: 1.21.8, 1.21.9, 1.21.10, 1.21.11, 26.1, 26.2 and 26.3 (Stonecutter; sources are kept in
+  1.21.11 form and `Compat.kt` holds the per-version calls). OpenGL backend only: under 26.3's Vulkan backend the
+  overlay does not draw yet.
+* Game: `cd fabric && ./gradlew :<version>:runClient` (`./gradlew runClient` runs the active version, 1.21.11).
+  Press **J** to toggle the overlay. `-PquickPlayWorld=<save>` loads a world at launch. Each version has its own run
+  folder in `fabric/run/<version>`.
+* All versions: `./gradlew buildAllVersions`, `./gradlew publishAllToMavenLocal`.
+* Dev test driver (any version, no MC-Inspector needed): `-PgpuiDriver=<file>` makes the client run commands
+  appended to that file (`key`, `text`, `click`, `open`, `shot`, `screen`, `button`; see `DevDriver.kt`).
+  Input goes through Minecraft's own handlers, so the per-version input translation is exercised.
 * In-game verification (needs MC-Inspector ≥ 0.1.2 with synthetic-input isolation in `fabric/libs`):
   `/usr/bin/python3 scripts/verify_ingame.py`
 
@@ -29,8 +38,9 @@ See [docs/architecture.md](docs/architecture.md) for the design, verification re
   and wheel steps. Font Awesome glyphs (`Icons.*`) work inside any label, and the UI font is Inter (both bundled; licences in
   `native/crates/panel_host/assets/fonts`). Also: `clickable` cards, `box`, `tooltip`, disabled / selected / tooltip
   buttons, multiline and masked inputs.
-* **Using it from another mod:** `cd fabric && ./gradlew publishToMavenLocal`, then
-  `modImplementation` + `include("dev.harrison:panel-lib-gpui-mc1.21.11:<version>")` and a `panellib_gpui` entrypoint.
+* **Using it from another mod:** `cd fabric && ./gradlew publishAllToMavenLocal`, then
+  `modImplementation` (`implementation` on 26.x) + `include("dev.harrison:panel-lib-gpui-mc<minecraft version>:<version>")`
+  and a `panellib_gpui` entrypoint.
   The demo menus only load in this project's own `runClient` (`-Dpanellib.gpui.demos=true`).
 * **Demo:** the *Dashboards* menu has performance, player, minimap, entities, world-controls and console panels,
   plus a widget gallery. Its *Dashboard layout* preset docks them all.

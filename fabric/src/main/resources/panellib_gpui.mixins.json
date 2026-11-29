@@ -2,7 +2,7 @@
   "required": true,
   "minVersion": "0.8",
   "package": "dev.harrison.panellibgpui.mixin",
-  "compatibilityLevel": "JAVA_21",
-  "client": ["KeyboardMixin", "MouseMixin", "RenderSystemMixin"],
+  "compatibilityLevel": "${mixin_java}",
+  "client": ["KeyboardMixin", "MouseMixin", "PresentMixin"],
   "injectors": { "defaultRequire": 1 }
 }
