@@ -27,11 +27,13 @@ STEPS = [
     "click 101 15", 500,         # menu bar: open the menu
     "shot {out}/{v}-menu.png",
     "click 101 15", 300,         # close it
-    "click 233 341", 300,        # focus the text field
+    "click 233 320", 300,        # focus the text field
     "text Hi 26!", 300,
     "key 259", 300,              # backspace
-    "click 112 190", 500,        # increment the counter
+    "click 112 169", 500,        # increment the counter
     "shot {out}/{v}-input.png", 500,
+    "open dash:perf", 1500,      # docks right: the game shrinks into the game panel
+    "shot {out}/{v}-docked.png", 500,
     "state",
 ]
 
@@ -47,6 +49,15 @@ def fleet(a, *args):
 
 def log_of(a, idx):
     return os.path.join(a.dir, str(idx), "client.log")
+
+
+def last_line(path):
+    try:
+        with open(path, errors="replace") as f:
+            lines = [l.strip() for l in f if l.strip()]
+        return lines[-1][:160] if lines else "(empty log)"
+    except OSError:
+        return "(no log)"
 
 
 def drive(a, inst, out, results):
@@ -82,6 +93,8 @@ def drive(a, inst, out, results):
             problems.append("counter %s" % demo.get("counter"))
         if demo.get("name") != "Hi 26":
             problems.append("text field %r" % demo.get("name"))
+        if not (ov.get("viewport") or {}).get("active"):
+            problems.append("game not shrunk into the dock (viewport %s)" % ov.get("viewport"))
     results[idx] = (v, problems)
 
 
@@ -122,7 +135,7 @@ def main():
     targets = [(v, False) for v in versions]
     if not a.no_vulkan:
         targets += [(v, True) for v in versions if tuple(int(x) for x in v.split(".")) >= (26, 3)]
-    for v, vulkan in targets:
+    def launch(v, vulkan):
         cmd = fleet(a, "launch", "--append", "--count", "1", "--stagger", "0.5",
                     "--loom", os.path.join(FABRIC, "versions", v),
                     "--world", os.path.join(a.worlds, v, a.world_name),
@@ -132,12 +145,15 @@ def main():
         cmd += ["--arg=--graphicsBackend", "--arg=" + ("vulkan" if vulkan else "opengl")] if tuple(int(x) for x in v.split(".")) >= (26, 3) else []
         if sh(cmd) != 0:
             sys.exit("launch failed for " + v)
-    with open(os.path.join(a.dir, "fleet.json")) as f:
-        insts = json.load(f)["instances"]
-    for inst, (v, vulkan) in zip(insts, targets):
+        with open(os.path.join(a.dir, "fleet.json")) as f:
+            inst = json.load(f)["instances"][-1]
         inst["label"] = v + ("-vulkan" if vulkan else "")
-    for inst in insts:
+        inst["target"] = (v, vulkan)
         open(os.path.join(inst["dir"], "driver.txt"), "w").close()
+        return inst
+
+    insts = [launch(v, vulkan) for v, vulkan in targets]
+    retried = {}
 
     # In the world: the integrated server logs the player joining.
     deadline = time.time() + a.timeout
@@ -153,6 +169,12 @@ def main():
                 os.kill(inst["pid"], 0)
             except OSError:
                 dead.add(inst["index"])
+                why = last_line(log_of(a, inst["index"]))
+                print("%s died before reaching the world: %s" % (inst["label"], why), flush=True)
+                # Once per client: rare startup deaths (a SIGKILL with no OOM record was seen) should not fail the run.
+                if inst["label"] not in retried:
+                    retried[inst["label"]] = why
+                    insts.append(launch(*inst["target"]))
                 continue
             try:
                 with open(log_of(a, inst["index"]), errors="replace") as f:
@@ -174,8 +196,13 @@ def main():
 
     ok = True
     print("\n%-14s %-6s %s" % ("client", "boot", "result"))
-    for inst in insts:
+    final = {}
+    for inst in insts:   # a relaunched client replaces the one that died
+        final[inst["label"]] = inst
+    for inst in final.values():
         idx, v = inst["index"], inst["label"]
+        if v in retried:
+            print("%-14s        (relaunched; first try: %s)" % (v, retried[v]))
         if idx not in joined:
             ok = False
             print("%-14s %-6s FAIL  never reached the world (see %s)" % (v, "-", log_of(a, idx)))

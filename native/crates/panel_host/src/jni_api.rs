@@ -94,8 +94,17 @@ thread_local! {
     static OFFSCREEN: RefCell<Option<Offscreen>> = const { RefCell::new(None) };
 }
 
+fn scenes_drawn() -> Option<u64> {
+    STATE.with(|s| match &*s.borrow() {
+        State::Ready(host) => Some(host.scenes_drawn()),
+        _ => None,
+    })
+}
+
 /// Draw into our own framebuffer (pw x ph device pixels) and read it back into [out], a direct buffer of at least
 /// pw * ph * 4 bytes: RGBA8, premultiplied alpha, bottom row first. For hosts without a GL default framebuffer.
+/// Returns 0 on failure, 1 when [out] holds a new frame, 2 when gpui only re-presented the last scene, so [out] was
+/// left as is (unless [force]).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_frameOffscreen(
     env: JNIEnv,
@@ -106,15 +115,16 @@ pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_frameOffscre
     pw: jint,
     ph: jint,
     out: JByteBuffer,
-) -> jboolean {
+    force: jboolean,
+) -> jint {
     crate::logger::init();
     let (Ok(ptr), Ok(cap)) = (env.get_direct_buffer_address(&out), env.get_direct_buffer_capacity(&out)) else {
-        return JNI_FALSE;
+        return 0;
     };
     if pw <= 0 || ph <= 0 || cap < (pw as usize) * (ph as usize) * 4 {
-        return JNI_FALSE;
+        return 0;
     }
-    jb(guard(false, || {
+    guard(0, || {
         OFFSCREEN.with(|o| {
             let mut o = o.borrow_mut();
             if o.is_none() {
@@ -122,20 +132,28 @@ pub extern "system" fn Java_dev_harrison_panellibgpui_bridge_Native_frameOffscre
                     Ok(made) => *o = Some(made),
                     Err(e) => {
                         log::error!(target: "panel_host", "offscreen target failed: {e:#}");
-                        return false;
+                        return 0;
                     }
                 }
             }
             let target = o.as_mut().unwrap();
             if let Err(e) = target.begin(pw, ph) {
                 log::error!(target: "panel_host", "{e:#}");
-                return false;
+                return 0;
             }
-            let ok = frame(w, h, scale);
+            let before = scenes_drawn();
+            if !frame(w, h, scale) {
+                target.unbind();
+                return 0;
+            }
+            if force == JNI_FALSE && before.is_some() && before == scenes_drawn() {
+                target.unbind();
+                return 2;
+            }
             target.read(unsafe { std::slice::from_raw_parts_mut(ptr, cap) });
-            ok
+            1
         })
-    }))
+    })
 }
 
 /// The host's GetProcAddress for the GL context it made current (e.g. SDL_GL_GetProcAddress). Call before the
@@ -268,7 +286,7 @@ pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
     }
     let methods = [
         m!("frame", "(FFF)Z", Java_dev_harrison_panellibgpui_bridge_Native_frame),
-        m!("frameOffscreen", "(FFFIILjava/nio/ByteBuffer;)Z", Java_dev_harrison_panellibgpui_bridge_Native_frameOffscreen),
+        m!("frameOffscreen", "(FFFIILjava/nio/ByteBuffer;Z)I", Java_dev_harrison_panellibgpui_bridge_Native_frameOffscreen),
         m!("setGlProcAddress", "(J)V", Java_dev_harrison_panellibgpui_bridge_Native_setGlProcAddress),
         m!("setTree", "(Ljava/lang/String;)V", Java_dev_harrison_panellibgpui_bridge_Native_setTree),
         m!("pollEvents", "()Ljava/lang/String;", Java_dev_harrison_panellibgpui_bridge_Native_pollEvents),

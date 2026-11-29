@@ -193,6 +193,11 @@ impl Host {
         if evs.is_empty() { None } else { serde_json::to_string(&evs).ok() }
     }
 
+    /// New scenes painted so far; unchanged after a frame that only re-presented the last one.
+    pub fn scenes_drawn(&self) -> u64 {
+        self.app.scenes_drawn(self.window)
+    }
+
     /// Pump gpui's main-thread queue and draw (or re-present) the overlay into the bound framebuffer.
     pub fn frame(&mut self, w: f32, h: f32, scale: f32) {
         let logical = size(px(w), px(h));

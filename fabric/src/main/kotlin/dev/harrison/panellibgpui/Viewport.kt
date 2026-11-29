@@ -25,6 +25,9 @@ object Viewport {
 
     @JvmStatic fun active() = ow > 0
 
+    /** The game panel's rect in logical px while the game is shrunk into it, else null. */
+    @JvmStatic fun gameRect(): FloatArray? = if (ow > 0) rect else null
+
     private fun realSize(): Pair<Int, Int> = Compat.framebufferSize()
 
     /** After the overlay drew: adopt the game panel's current rect for the next frame. */

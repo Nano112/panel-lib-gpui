@@ -1,5 +1,6 @@
 package dev.harrison.panellibgpui.demo
 
+import dev.harrison.panellibgpui.Compat
 import dev.harrison.panellibgpui.api.PanelHandle
 import dev.harrison.panellibgpui.api.PanelLibGpuiApi
 import dev.harrison.panellibgpui.api.PanelLibGpuiEntrypoint
@@ -22,7 +23,7 @@ class DemoPanels : PanelLibGpuiEntrypoint {
         lateinit var second: PanelHandle
         mod.panel("main", "GPUI Demo", 340f, 480f) {
             heading("Hello from GPUI")
-            text("Rendered by gpui inside Minecraft's OpenGL context.", dim = true)
+            text("Rendered by gpui over Minecraft (${Compat.rendererName()}).", dim = true)
             row {
                 button("inc", "Increment", "primary") { s.counter++ }
                 button("reset", "Reset…", "danger") {

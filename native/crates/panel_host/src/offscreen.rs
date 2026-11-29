@@ -96,6 +96,14 @@ impl Offscreen {
     }
 
     /// Read the target back as RGBA8, premultiplied alpha, bottom row first.
+    /// Leave our framebuffer without reading it.
+    pub fn unbind(&mut self) {
+        unsafe {
+            (self.f.bind_framebuffer)(DRAW_FRAMEBUFFER, 0);
+            (self.f.bind_framebuffer)(READ_FRAMEBUFFER, 0);
+        }
+    }
+
     pub fn read(&mut self, out: &mut [u8]) {
         let (w, h) = self.size;
         debug_assert!(out.len() >= (w * h * 4) as usize);

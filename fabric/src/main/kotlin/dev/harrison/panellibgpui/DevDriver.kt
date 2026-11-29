@@ -115,7 +115,8 @@ internal object DevDriver {
 
     private fun stateJson(): String {
         val d = dev.harrison.panellibgpui.demo.DemoState
-        return "{\"overlay\":" + PanelLibGpui.debugState() + ",\"demo\":{\"counter\":" + d.counter +
+        return "{\"fps\":" + mc.fps + ",\"renderer\":" + Json.write(Compat.rendererName()) +
+            ",\"overlay\":" + PanelLibGpui.debugState() + ",\"demo\":{\"counter\":" + d.counter +
             ",\"name\":" + Json.write(d.name) + ",\"submitted\":" + Json.write(d.submitted) + "}}"
     }
 

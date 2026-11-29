@@ -301,6 +301,11 @@ impl EmbeddedApp {
         }
     }
 
+    /// How many new scenes the window has painted (a frame that only re-presents the last scene adds none).
+    pub fn scenes_drawn(&self, window: AnyWindowHandle) -> u64 {
+        self.update(|cx| window.update(cx, |_, w, _| w.scenes_drawn).unwrap_or(0))
+    }
+
     /// Lay out (if dirty) and draw the window into the currently bound draw framebuffer.
     pub fn frame(&self, window: AnyWindowHandle, force_render: bool) {
         if let Some(w) = self.platform.window(window) {

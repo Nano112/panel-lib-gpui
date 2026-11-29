@@ -59,6 +59,15 @@ object Compat {
         //?}
 
     /** The main colour target the world and HUD render into (moved to GameRenderer in 26.2). */
+    /** Minecraft's renderer: "OpenGL", or on 26.3+ whichever backend it chose ("Vulkan"). */
+    @JvmStatic fun rendererName(): String {
+        //? if >=26.3 {
+        /*return com.mojang.blaze3d.systems.RenderSystem.getDevice().deviceInfo.backendName()
+        *///?} else {
+        return "OpenGL"
+        //?}
+    }
+
     @JvmStatic fun mainTarget(): com.mojang.blaze3d.pipeline.RenderTarget =
         //? if >=26.2 {
         /*mc.gameRenderer.mainRenderTarget()

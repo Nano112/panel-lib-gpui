@@ -77,7 +77,7 @@ public final class Native {
      * {@code out} (direct, at least pw * ph * 4 bytes): RGBA8, premultiplied alpha, bottom row first. For renderers
      * without an OpenGL default framebuffer; an OpenGL context of the caller's must be current.
      */
-    public static native boolean frameOffscreen(float logicalWidth, float logicalHeight, float scale, int pw, int ph, java.nio.ByteBuffer out);
+    public static native int frameOffscreen(float w, float h, float scale, int pw, int ph, java.nio.ByteBuffer out, boolean force);
     /** GetProcAddress of the caller's GL context (e.g. SDL_GL_GetProcAddress); call before the first frame. */
     public static native void setGlProcAddress(long getProcAddress);
     public static native void setTree(String json);

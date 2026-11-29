@@ -8,7 +8,9 @@ See [docs/architecture.md](docs/architecture.md) for the design, verification re
   1.21.11 form and `Compat.kt` holds the per-version calls).
 * 26.3's Vulkan backend: gpui still renders with OpenGL, in a hidden SDL window's context of its own; the frame is read
   back, uploaded and blended onto Minecraft's main render target before the swapchain blit (`OffscreenOverlay.kt`,
-  `FrameMixin`). One read-back and upload per frame. Docked panels don't shrink the game there yet.
+  `FrameMixin`). The read-back and upload only happen on frames where gpui painted a new scene; docked, the game frame
+  is copied into a window-size composite next to the panels, which Minecraft blits instead of its own frame.
+  `scripts/perf.py` compares fps per client (closed, floating, docked).
   `--graphicsBackend vulkan` forces it (the options.txt setting is reset after a crashed start).
 * Game: `cd fabric && ./gradlew :<version>:runClient` (`./gradlew runClient` runs the active version, 1.21.11).
   Press **J** to toggle the overlay. `-PquickPlayWorld=<save>` loads a world at launch. Each version has its own run

@@ -6,8 +6,8 @@ import org.spongepowered.asm.mixin.Mixin;
 /*import dev.harrison.panellibgpui.OffscreenOverlay;
 import dev.harrison.panellibgpui.Overlay;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 *///?}
 
 /**
@@ -18,10 +18,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(Minecraft.class)
 public class FrameMixin {
     //? if >=26.3 {
-    /*@Inject(method = "renderFrame", at = @At(value = "INVOKE",
-        target = "Lcom/mojang/renderpearl/api/device/GpuSurface;blitFromTexture(Lcom/mojang/renderpearl/api/commands/CommandEncoder;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V"), require = 1)
-    private void panellibGpui$composite(boolean advanceGameTime, CallbackInfo ci) {
-        if (OffscreenOverlay.getActive()) Overlay.render();
+    /*// Draws the overlay right before the blit, and hands Minecraft the docked composite instead of its own frame when
+    // panels are docked. One handler, so drawing and choosing the texture cannot run in the wrong order.
+    @ModifyArg(method = "renderFrame", at = @At(value = "INVOKE",
+        target = "Lcom/mojang/renderpearl/api/device/GpuSurface;blitFromTexture(Lcom/mojang/renderpearl/api/commands/CommandEncoder;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V"),
+        index = 1, require = 1)
+    private GpuTextureView panellibGpui$composite(GpuTextureView frame) {
+        if (!OffscreenOverlay.getActive()) return frame;
+        OffscreenOverlay.beginFrame();
+        Overlay.render();
+        return OffscreenOverlay.swapchainView(frame);
     }
     *///?}
 }
