@@ -12,6 +12,10 @@ crate-type = ["cdylib", "rlib"]
 name = "offscreen"
 path = "src/bin/offscreen.rs"
 
+[[bin]]
+name = "overlay_test"
+path = "src/bin/overlay_test.rs"
+
 [dependencies]
 gpui.workspace = true
 anyhow.workspace = true
@@ -19,3 +23,6 @@ log.workspace = true
 libloading = "0.8"
 jni = "0.21"
 png = "0.17"
+gpui-component = { version = "0.5.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

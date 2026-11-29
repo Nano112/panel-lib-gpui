@@ -309,10 +309,14 @@ impl EmbeddedApp {
     }
 
     /// Deliver an input event. Returns gpui's dispatch result.
-    pub fn dispatch_input(&self, window: AnyWindowHandle, input: PlatformInput) -> crate::DispatchEventResult {
+    /// Dispatch an input event. Returns true when gpui handled it (stopped propagation or prevented default).
+    pub fn dispatch_input(&self, window: AnyWindowHandle, input: PlatformInput) -> bool {
         match self.platform.window(window) {
-            Some(w) => w.dispatch_input(input),
-            None => crate::DispatchEventResult::default(),
+            Some(w) => {
+                let r = w.dispatch_input(input);
+                !r.propagate || r.default_prevented
+            }
+            None => false,
         }
     }
 
@@ -345,6 +349,31 @@ impl EmbeddedApp {
         self.update(|cx| {
             cx.update_window(window, |_, window, _| window.rendered_frame.hit_test(position).ids.to_vec())
                 .unwrap_or_default()
+        })
+    }
+
+    /// True when an occluding hitbox (`.occlude()` / `block_mouse_except_scroll()`) of the last rendered
+    /// frame contains `position`. UI surfaces occlude; anything else (the game area) passes through.
+    pub fn blocks_mouse_at(&self, window: AnyWindowHandle, position: Point<Pixels>) -> bool {
+        self.update(|cx| {
+            cx.update_window(window, |_, window, _| {
+                window.rendered_frame.hitboxes.iter().any(|h| {
+                    h.behavior != crate::HitboxBehavior::Normal
+                        && h.bounds.contains(&position)
+                        && h.content_mask.bounds.contains(&position)
+                })
+            })
+            .unwrap_or(false)
+        })
+    }
+
+    /// Every hitbox of the last rendered frame (paint order) with its bounds: a debugging aid.
+    pub fn debug_hitboxes(&self, window: AnyWindowHandle) -> Vec<(HitboxId, Bounds<Pixels>)> {
+        self.update(|cx| {
+            cx.update_window(window, |_, window, _| {
+                window.rendered_frame.hitboxes.iter().map(|h| (h.id, h.bounds)).collect()
+            })
+            .unwrap_or_default()
         })
     }
 
